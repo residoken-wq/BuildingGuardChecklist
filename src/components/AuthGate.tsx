@@ -77,26 +77,24 @@ export function AuthGate() {
               <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-2">
                 <div className="flex items-center justify-between text-xs text-slate-500">
                   <span className="font-semibold text-slate-900">Ca Ngày · Phần A</span>
-                  <span className="font-mono tabular-nums">Hạn 08:00</span>
                 </div>
                 <p className="text-sm font-medium text-slate-900">
                   {SHIFT_DEFINITIONS.morning.fullTitle}
                 </p>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  {SHIFT_DEFINITIONS.morning.scheduleRule} · kiểm tra từ sân thượng đến tầng hầm B1.
+                  Kiểm tra từ sân thượng đến tầng hầm B1 trước giờ hoạt động.
                 </p>
               </div>
 
               <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-2">
                 <div className="flex items-center justify-between text-xs text-slate-500">
                   <span className="font-semibold text-slate-900">Ca Tối · Phần B</span>
-                  <span className="font-mono tabular-nums">Hạn 23:00</span>
                 </div>
                 <p className="text-sm font-medium text-slate-900">
                   {SHIFT_DEFINITIONS.evening.fullTitle}
                 </p>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  {SHIFT_DEFINITIONS.evening.scheduleRule} · tắt điện, khóa phòng, niêm phong & hầm B1.
+                  Tắt điện, khóa phòng, niêm phong & kiểm tra hầm B1 sau giờ hoạt động.
                 </p>
               </div>
             </div>

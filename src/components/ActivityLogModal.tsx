@@ -127,7 +127,10 @@ export function ActivityLogModal({ userId, userLabel, onClose }: ActivityLogModa
                 <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
                   <span className={`font-semibold ${WARN_ACTIONS.has(e.action) ? 'text-red-700' : 'text-slate-900'}`}>
                     {ACTION_LABELS[e.action] || e.action}
-                    {e.target && <span className="font-normal text-slate-600"> · {e.target}</span>}
+                    {/* Report/photo targets are internal ids; their detail line already says date + shift. */}
+                    {e.target && !/^(report|photo)\./.test(e.action) && (
+                      <span className="font-normal text-slate-600"> · {e.target}</span>
+                    )}
                   </span>
                   <span className="font-mono tabular-nums text-[11px] text-slate-500">{formatDateTime(e.createdAt)}</span>
                 </div>

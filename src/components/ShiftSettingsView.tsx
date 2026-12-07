@@ -277,7 +277,7 @@ export function ShiftSettingsView({ onSaved }: ShiftSettingsViewProps) {
         </div>
       )}
 
-      <div className="sticky bottom-20 lg:bottom-4 z-10 flex flex-col sm:flex-row gap-3 sm:justify-end bg-white/95 backdrop-blur border border-slate-200 rounded-xl p-3">
+      <div className="sticky bottom-20 lg:bottom-4 z-10 shadow-sm flex flex-col sm:flex-row gap-3 sm:justify-end bg-white/95 backdrop-blur border border-slate-200 rounded-xl p-3">
         <button type="button" onClick={handleReset} disabled={saving}
           className="min-h-[44px] px-4 text-xs font-semibold text-slate-700 border border-slate-300 rounded-lg inline-flex items-center justify-center gap-2 cursor-pointer hover:bg-slate-50 disabled:opacity-60">
           <RotateCcw className="w-4 h-4" />

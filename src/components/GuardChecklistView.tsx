@@ -468,7 +468,7 @@ export function GuardChecklistView({
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                Ca ngày (A · 08:00)
+                {SHIFT_DEFINITIONS.morning.shortLabel} · {SHIFT_DEFINITIONS.morning.deadlineLabel}
               </button>
               <button
                 type="button"
@@ -479,7 +479,7 @@ export function GuardChecklistView({
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                Ca tối (B · 23:00)
+                {SHIFT_DEFINITIONS.evening.shortLabel} · {SHIFT_DEFINITIONS.evening.deadlineLabel}
               </button>
             </div>
 
