@@ -3,6 +3,7 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { attachAuth, authCookieParser, createAuthRouter } from './auth';
 import { bootstrapAdmin, initDb } from './db';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -13,10 +14,14 @@ export function createApp() {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '1mb' }));
+  app.use(authCookieParser);
+  app.use(attachAuth);
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
   });
+
+  app.use('/api/auth', createAuthRouter());
 
   if (fs.existsSync(distDir)) {
     app.use(express.static(distDir));

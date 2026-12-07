@@ -33,6 +33,17 @@
   - `npm run build`: pass.
   - Chạy `node dist-server/index.js` với `DB_PATH=:memory:` và `ADMIN_EMAIL=admin@example.com`: migration chạy thành công, log `[bootstrap] Admin account created for admin@example.com. Set password link: ...`, `GET /api/health` trả `{"ok":true}`.
 
+### T3 — Auth local theo email
+- **Đã làm:**
+  - Cài `bcryptjs`, `cookie-parser`, `jsonwebtoken`, `express-rate-limit` (và `@types/*`).
+  - Tạo [server/auth.ts](file:///server/auth.ts): JWT ký bằng `SESSION_SECRET` lưu trong cookie `gc_session` (`httpOnly`, `SameSite=Lax`, `Secure` khi sau HTTPS proxy, hạn 30 ngày); kiểm tra DB live trong `hydrateAuthPayload`; rate-limit 10 lần/15 phút/IP cho `/api/auth/login` và `/api/auth/forgot`.
+  - Các endpoint: `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me`, `POST /api/auth/forgot` (luôn trả 200), `POST /api/auth/set-password` (tối thiểu 8 ký tự, token dùng 1 lần, hash SHA-256).
+  - Cập nhật [src/context/AuthContext.tsx](file:///src/context/AuthContext.tsx), [src/components/AuthGate.tsx](file:///src/components/AuthGate.tsx) (form email + mật khẩu + quên mật khẩu, `type="email"`, `autocomplete`, cỡ chữ `text-base` tránh zoom trên mobile), thêm [src/components/SetPasswordView.tsx](file:///src/components/SetPasswordView.tsx) cho route `/set-password` trong [src/App.tsx](file:///src/App.tsx).
+- **Kiểm chứng:**
+  - `npm run lint` (`tsc --noEmit`): pass.
+  - `npm run build`: pass.
+  - Smoke test `/api/auth/set-password` → `/api/auth/me` → `/api/auth/forgot`: trả `SetPwdOk=True Role=admin Email=admin@example.com ForgotOk=True`.
+
 ---
 
 ## Câu hỏi cho owner

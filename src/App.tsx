@@ -13,6 +13,7 @@ import { AuthGate } from './components/AuthGate';
 import { ExportCenterView } from './components/ExportCenterView';
 import { GuardChecklistView } from './components/GuardChecklistView';
 import { RecipientsAdminView } from './components/RecipientsAdminView';
+import { SetPasswordView } from './components/SetPasswordView';
 import { DEFAULT_EXPORT_CONFIG, ORIGINAL_CHECKLIST_PDF_URL } from './constants/checklist';
 import { useAuth } from './context/AuthContext';
 import {
@@ -34,6 +35,9 @@ type NavTab = 'checklist' | 'dashboard' | 'export' | 'recipients';
 
 export default function App() {
   const { user, authReady, role, profile, recipientAccess, logout } = useAuth();
+  const [isSetPasswordRoute, setIsSetPasswordRoute] = useState(
+    () => typeof window !== 'undefined' && window.location.pathname === '/set-password',
+  );
 
   const defaultTab: NavTab = useMemo(() => {
     if (role === 'admin' || role === 'recipient') return 'dashboard';
@@ -97,6 +101,10 @@ export default function App() {
       loadAllData();
     }
   }, [authReady, user, loadAllData]);
+
+  if (isSetPasswordRoute) {
+    return <SetPasswordView onDone={() => setIsSetPasswordRoute(false)} />;
+  }
 
   if (!authReady) {
     return (
