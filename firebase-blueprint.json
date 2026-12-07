@@ -1,0 +1,197 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Administrator registry entry granting full operations dashboard and RBAC management privileges.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 200 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "createdBy", "createdAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private profile for an authenticated guard or staff member (PII isolated to owner or admin).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 200 },
+        "assignedShift": { "type": "string", "enum": ["morning", "evening", "both"] },
+        "phone": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "assignedShift", "createdAt", "updatedAt"]
+    },
+    "ShiftReport": {
+      "title": "ShiftReport",
+      "description": "Daily security checklist report for either morning (Ca A) or evening (Ca B) shift.",
+      "type": "object",
+      "properties": {
+        "reportId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "date": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "shiftType": { "type": "string", "enum": ["morning", "evening"] },
+        "shiftLabel": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "guardUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "guardName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "guardEmail": { "type": "string", "format": "email", "minLength": 3, "maxLength": 200 },
+        "status": { "type": "string", "enum": ["in_progress", "submitted"] },
+        "items": { "type": "array", "description": "Fixed 8-item checklist array matching the official security inspection form." },
+        "completedCount": { "type": "integer" },
+        "okCount": { "type": "integer" },
+        "issueCount": { "type": "integer" },
+        "onTime": { "type": "boolean" },
+        "submittedAt": { "type": "string", "maxLength": 40 },
+        "incidentResolved": { "type": "boolean" },
+        "adminNote": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "reportId",
+        "date",
+        "shiftType",
+        "shiftLabel",
+        "guardUid",
+        "guardName",
+        "guardEmail",
+        "status",
+        "items",
+        "completedCount",
+        "okCount",
+        "issueCount",
+        "onTime",
+        "submittedAt",
+        "incidentResolved",
+        "adminNote",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "IncidentPhoto": {
+      "title": "IncidentPhoto",
+      "description": "Compressed incident photo attached to a specific checklist item inside a shift report.",
+      "type": "object",
+      "properties": {
+        "photoId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reportId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "itemIndex": { "type": "integer" },
+        "caption": { "type": "string", "maxLength": 200 },
+        "dataUrl": { "type": "string", "minLength": 20, "maxLength": 220000 },
+        "capturedAt": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "uploadedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["photoId", "reportId", "itemIndex", "caption", "dataUrl", "capturedAt", "uploadedBy", "createdAt"]
+    },
+    "ReportRecipient": {
+      "title": "ReportRecipient",
+      "description": "Authorized email recipient with report access permissions and scheduled delivery preferences.",
+      "type": "object",
+      "properties": {
+        "recipientId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 200 },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "department": { "type": "string", "maxLength": 120 },
+        "scope": { "type": "string", "enum": ["all", "issues_only"] },
+        "frequency": { "type": "string", "enum": ["daily", "weekly", "monthly", "instant_issue"] },
+        "preferredFormat": { "type": "string", "enum": ["pdf", "image", "both"] },
+        "active": { "type": "boolean" },
+        "addedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["recipientId", "email", "fullName", "department", "scope", "frequency", "preferredFormat", "active", "addedBy", "createdAt", "updatedAt"]
+    },
+    "GuardRoster": {
+      "title": "GuardRoster",
+      "description": "Admin-assigned shift schedule mapping a guard email to morning, evening, or both shifts.",
+      "type": "object",
+      "properties": {
+        "rosterId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 200 },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "assignedShift": { "type": "string", "enum": ["morning", "evening", "both"] },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["rosterId", "email", "fullName", "assignedShift", "active", "createdAt", "updatedAt"]
+    },
+    "ExportConfig": {
+      "title": "ExportConfig",
+      "description": "System-wide auto/manual export settings for PDF and PNG summary reports.",
+      "type": "object",
+      "properties": {
+        "autoExportOnSubmit": { "type": "boolean" },
+        "defaultFormat": { "type": "string", "enum": ["pdf", "image", "both"] },
+        "dailySummaryEnabled": { "type": "boolean" },
+        "dailySummaryTime": { "type": "string", "minLength": 4, "maxLength": 10 },
+        "weeklySummaryEnabled": { "type": "boolean" },
+        "weeklySummaryDay": { "type": "string", "minLength": 2, "maxLength": 20 },
+        "monthlySummaryEnabled": { "type": "boolean" },
+        "buildingName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["autoExportOnSubmit", "defaultFormat", "dailySummaryEnabled", "dailySummaryTime", "weeklySummaryEnabled", "weeklySummaryDay", "monthlySummaryEnabled", "buildingName", "updatedBy", "updatedAt"]
+    },
+    "ExportHistory": {
+      "title": "ExportHistory",
+      "description": "Audit trail of PDF and PNG exports and email report forwards.",
+      "type": "object",
+      "properties": {
+        "exportId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "periodType": { "type": "string", "enum": ["single", "daily", "weekly", "monthly"] },
+        "periodLabel": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "format": { "type": "string", "enum": ["pdf", "image", "both"] },
+        "mode": { "type": "string", "enum": ["manual", "auto"] },
+        "reportCount": { "type": "integer" },
+        "recipientCount": { "type": "integer" },
+        "exportedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "exportedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["exportId", "periodType", "periodLabel", "format", "mode", "reportCount", "recipientCount", "exportedByUid", "exportedByName", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Trusted administrator UIDs with full dashboard and RBAC access."
+    },
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private guard/staff profiles containing PII restricted to owner and admin."
+    },
+    "/shiftReports/{reportId}": {
+      "schema": { "$ref": "#/entities/ShiftReport" },
+      "description": "Daily morning (Ca A) and evening (Ca B) security inspection reports."
+    },
+    "/shiftReports/{reportId}/incidentPhotos/{photoId}": {
+      "schema": { "$ref": "#/entities/IncidentPhoto" },
+      "description": "Compressed incident photos attached to a shift report item."
+    },
+    "/reportRecipients/{recipientId}": {
+      "schema": { "$ref": "#/entities/ReportRecipient" },
+      "description": "Authorized report recipient emails and access permissions managed by Admin."
+    },
+    "/guardRoster/{rosterId}": {
+      "schema": { "$ref": "#/entities/GuardRoster" },
+      "description": "Guard shift schedule assignments managed by Admin."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/ExportConfig" },
+      "description": "Operational export configuration (settings/exportConfig)."
+    },
+    "/exportHistory/{exportId}": {
+      "schema": { "$ref": "#/entities/ExportHistory" },
+      "description": "Export and report forwarding history."
+    }
+  }
+}

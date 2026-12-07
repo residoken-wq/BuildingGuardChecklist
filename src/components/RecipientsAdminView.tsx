@@ -1,0 +1,575 @@
+import React, { useState } from 'react';
+import { Mail, Plus, Shield, Trash2, UserCheck, Users } from 'lucide-react';
+import {
+  deleteGuardRoster,
+  deleteReportRecipient,
+  upsertGuardRoster,
+  upsertReportRecipient,
+} from '../services/firestoreService';
+import type {
+  AssignedShift,
+  ExportFormat,
+  GuardRosterEntry,
+  RecipientFrequency,
+  RecipientScope,
+  ReportRecipient,
+} from '../types';
+import {
+  labelAssignedShift,
+  labelExportFormat,
+  labelRecipientFrequency,
+  labelRecipientScope,
+} from '../utils/format';
+
+interface RecipientsAdminViewProps {
+  recipients: ReportRecipient[];
+  roster: GuardRosterEntry[];
+  onRefresh: () => Promise<void>;
+}
+
+export function RecipientsAdminView({ recipients, roster, onRefresh }: RecipientsAdminViewProps) {
+  const [activeTab, setActiveTab] = useState<'recipients' | 'guards'>('recipients');
+
+  // Recipient form
+  const [email, setEmail] = useState('');
+  const [fullName, setFullName] = useState('');
+  const [department, setDepartment] = useState('');
+  const [scope, setScope] = useState<RecipientScope>('all');
+  const [frequency, setFrequency] = useState<RecipientFrequency>('daily');
+  const [preferredFormat, setPreferredFormat] = useState<ExportFormat>('pdf');
+  const [savingRecipient, setSavingRecipient] = useState(false);
+
+  // Guard roster form
+  const [guardEmail, setGuardEmail] = useState('');
+  const [guardName, setGuardName] = useState('');
+  const [guardShift, setGuardShift] = useState<AssignedShift>('morning');
+  const [savingGuard, setSavingGuard] = useState(false);
+
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const handleAddRecipient = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes('@') || !fullName.trim()) {
+      setNotice({ type: 'err', text: 'Vui lòng nhập đầy đủ họ tên và địa chỉ email hợp lệ.' });
+      return;
+    }
+
+    setSavingRecipient(true);
+    setNotice(null);
+    try {
+      await upsertReportRecipient({
+        email: cleanEmail,
+        fullName: fullName.trim(),
+        department: department.trim() || 'Ban Quản lý',
+        scope,
+        frequency,
+        preferredFormat,
+        active: true,
+      });
+      await onRefresh();
+      setEmail('');
+      setFullName('');
+      setDepartment('');
+      setNotice({
+        type: 'ok',
+        text: `Đã cấp quyền nhận báo cáo cho ${cleanEmail}.`,
+      });
+    } catch {
+      setNotice({ type: 'err', text: 'Không thể lưu người nhận báo cáo.' });
+    } finally {
+      setSavingRecipient(false);
+    }
+  };
+
+  const handleToggleRecipientActive = async (rec: ReportRecipient) => {
+    try {
+      await upsertReportRecipient({
+        email: rec.email,
+        fullName: rec.fullName,
+        department: rec.department,
+        scope: rec.scope,
+        frequency: rec.frequency,
+        preferredFormat: rec.preferredFormat,
+        active: !rec.active,
+        isUpdate: true,
+      });
+      await onRefresh();
+    } catch {
+      setNotice({ type: 'err', text: 'Không thể cập nhật trạng thái.' });
+    }
+  };
+
+  const handleDeleteRecipient = async (recipientId: string) => {
+    try {
+      await deleteReportRecipient(recipientId);
+      setConfirmDeleteId(null);
+      await onRefresh();
+      setNotice({ type: 'ok', text: 'Đã xóa email khỏi danh sách nhận báo cáo.' });
+    } catch {
+      setNotice({ type: 'err', text: 'Không thể xóa email.' });
+    }
+  };
+
+  const handleAddGuard = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanEmail = guardEmail.trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes('@') || !guardName.trim()) {
+      setNotice({ type: 'err', text: 'Vui lòng nhập đầy đủ tên bảo vệ và email Google.' });
+      return;
+    }
+
+    setSavingGuard(true);
+    setNotice(null);
+    try {
+      await upsertGuardRoster({
+        email: cleanEmail,
+        fullName: guardName.trim(),
+        assignedShift: guardShift,
+        active: true,
+      });
+      await onRefresh();
+      setGuardEmail('');
+      setGuardName('');
+      setNotice({
+        type: 'ok',
+        text: `Đã phân ca cho bảo vệ ${guardName.trim()} (${cleanEmail}).`,
+      });
+    } catch {
+      setNotice({ type: 'err', text: 'Không thể lưu phân ca bảo vệ.' });
+    } finally {
+      setSavingGuard(false);
+    }
+  };
+
+  const handleDeleteGuard = async (rosterId: string) => {
+    try {
+      await deleteGuardRoster(rosterId);
+      setConfirmDeleteId(null);
+      await onRefresh();
+      setNotice({ type: 'ok', text: 'Đã xóa bảo vệ khỏi bảng phân ca.' });
+    } catch {
+      setNotice({ type: 'err', text: 'Không thể xóa bảo vệ.' });
+    }
+  };
+
+  return (
+    <div className="space-y-6 pb-20 lg:pb-10">
+      {/* Sub-navigation tabs */}
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="inline-flex items-center p-1 bg-slate-200/70 rounded-lg">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('recipients');
+              setNotice(null);
+            }}
+            className={`min-h-[38px] px-4 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-2 transition-colors whitespace-nowrap cursor-pointer ${
+              activeTab === 'recipients'
+                ? 'bg-white text-slate-900 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Mail className="w-3.5 h-3.5" />
+            Email nhận báo cáo ({recipients.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('guards');
+              setNotice(null);
+            }}
+            className={`min-h-[38px] px-4 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-2 transition-colors whitespace-nowrap cursor-pointer ${
+              activeTab === 'guards'
+                ? 'bg-white text-slate-900 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Users className="w-3.5 h-3.5" />
+            Phân ca Bảo vệ ({roster.length})
+          </button>
+        </div>
+
+        <p className="text-xs text-slate-500">
+          Phân quyền được áp dụng trực tiếp trên Firestore Security Rules.
+        </p>
+      </div>
+
+      {notice && (
+        <div
+          className={`px-4 py-3 rounded-lg border text-xs font-medium ${
+            notice.type === 'ok'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-red-50 border-red-200 text-red-800'
+          }`}
+        >
+          {notice.text}
+        </div>
+      )}
+
+      {activeTab === 'recipients' ? (
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+          {/* Add Recipient Form */}
+          <form
+            onSubmit={handleAddRecipient}
+            className="xl:col-span-4 bg-white border border-slate-200 rounded-xl p-5 space-y-4"
+          >
+            <div className="space-y-1">
+              <h2 className="text-sm font-semibold text-slate-900">
+                Thêm email được quyền nhận báo cáo
+              </h2>
+              <p className="text-xs text-slate-500 leading-relaxed">
+                Người trong danh sách này được phép xem báo cáo tổng hợp trên app (nếu đăng nhập) và tự động có mặt khi chuyển tiếp báo cáo qua Email.
+              </p>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <div className="space-y-1">
+                <label htmlFor="rec-email" className="block font-medium text-slate-700">
+                  Địa chỉ Email *
+                </label>
+                <input
+                  id="rec-email"
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="truongbp.ha@congty.vn"
+                  className="w-full min-h-[40px] px-3 py-2 text-sm text-slate-900 bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label htmlFor="rec-name" className="block font-medium text-slate-700">
+                  Họ và tên *
+                </label>
+                <input
+                  id="rec-name"
+                  type="text"
+                  required
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  placeholder="Nguyễn Thị Lan"
+                  className="w-full min-h-[40px] px-3 py-2 text-sm text-slate-900 bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label htmlFor="rec-dept" className="block font-medium text-slate-700">
+                  Chức vụ / Phòng ban
+                </label>
+                <input
+                  id="rec-dept"
+                  type="text"
+                  value={department}
+                  onChange={(e) => setDepartment(e.target.value)}
+                  placeholder="Trưởng BP H&A / Ban Quản lý"
+                  className="w-full min-h-[40px] px-3 py-2 text-sm text-slate-900 bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label htmlFor="rec-scope" className="block font-medium text-slate-700">
+                  Phạm vi phân quyền xem
+                </label>
+                <select
+                  id="rec-scope"
+                  value={scope}
+                  onChange={(e) => setScope(e.target.value as RecipientScope)}
+                  className="w-full min-h-[40px] px-3 py-2 text-xs text-slate-900 bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                >
+                  <option value="all">Tất cả báo cáo ca ngày & ca tối</option>
+                  <option value="issues_only">Chỉ báo cáo có phát sinh bất thường</option>
+                </select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label htmlFor="rec-freq" className="block font-medium text-slate-700">
+                    Tần suất nhận
+                  </label>
+                  <select
+                    id="rec-freq"
+                    value={frequency}
+                    onChange={(e) => setFrequency(e.target.value as RecipientFrequency)}
+                    className="w-full min-h-[40px] px-2.5 py-2 text-xs text-slate-900 bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  >
+                    <option value="daily">Hàng ngày</option>
+                    <option value="weekly">Hàng tuần</option>
+                    <option value="monthly">Hàng tháng</option>
+                    <option value="instant_issue">Ngay khi có sự cố</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label htmlFor="rec-fmt" className="block font-medium text-slate-700">
+                    Định dạng file
+                  </label>
+                  <select
+                    id="rec-fmt"
+                    value={preferredFormat}
+                    onChange={(e) => setPreferredFormat(e.target.value as ExportFormat)}
+                    className="w-full min-h-[40px] px-2.5 py-2 text-xs text-slate-900 bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  >
+                    <option value="pdf">PDF</option>
+                    <option value="image">Hình ảnh PNG</option>
+                    <option value="both">PDF + PNG</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={savingRecipient}
+              className="w-full min-h-[44px] px-4 py-2.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+            >
+              <Plus className="w-4 h-4" />
+              {savingRecipient ? 'Đang lưu...' : 'Thêm người nhận báo cáo'}
+            </button>
+          </form>
+
+          {/* Recipients Table */}
+          <div className="xl:col-span-8 bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Shield className="w-4 h-4 text-slate-500" />
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Danh sách email được phân quyền nhận báo cáo
+                </h3>
+              </div>
+              <span className="text-xs font-mono text-slate-500">
+                {recipients.filter((r) => r.active).length} đang hoạt động
+              </span>
+            </div>
+
+            {recipients.length === 0 ? (
+              <div className="p-8 text-center space-y-1.5">
+                <p className="text-sm font-medium text-slate-900">Chưa có email người nhận nào</p>
+                <p className="text-xs text-slate-500">
+                  Thêm email Trưởng BP H&A hoặc Ban Quản lý ở khung bên trái để phân quyền nhận báo cáo.
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-500">
+                      <th className="py-3 px-4 font-semibold">Người nhận</th>
+                      <th className="py-3 px-4 font-semibold">Phạm vi quyền</th>
+                      <th className="py-3 px-4 font-semibold">Tần suất · File</th>
+                      <th className="py-3 px-4 font-semibold">Trạng thái</th>
+                      <th className="py-3 px-4 font-semibold text-right">Thao tác</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {recipients.map((r) => (
+                      <tr key={r.recipientId} className="hover:bg-slate-50">
+                        <td className="py-3 px-4">
+                          <p className="font-semibold text-slate-900">{r.fullName}</p>
+                          <p className="text-slate-500 font-mono text-[11px]">
+                            {r.email}
+                            {r.department ? ` · ${r.department}` : ''}
+                          </p>
+                        </td>
+                        <td className="py-3 px-4 text-slate-700 whitespace-nowrap">
+                          {labelRecipientScope(r.scope)}
+                        </td>
+                        <td className="py-3 px-4 text-slate-600 whitespace-nowrap">
+                          {labelRecipientFrequency(r.frequency)} · {labelExportFormat(r.preferredFormat)}
+                        </td>
+                        <td className="py-3 px-4 whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => handleToggleRecipientActive(r)}
+                            className={`text-xs font-medium hover:underline cursor-pointer ${
+                              r.active ? 'text-emerald-700' : 'text-slate-400'
+                            }`}
+                          >
+                            {r.active ? 'Đang nhận' : 'Tạm ngưng'}
+                          </button>
+                        </td>
+                        <td className="py-3 px-4 text-right whitespace-nowrap">
+                          {confirmDeleteId === r.recipientId ? (
+                            <span className="inline-flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteRecipient(r.recipientId)}
+                                className="text-red-700 font-semibold hover:underline cursor-pointer"
+                              >
+                                Xác nhận xóa
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="text-slate-500 hover:text-slate-900 cursor-pointer"
+                              >
+                                Hủy
+                              </button>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(r.recipientId)}
+                              className="inline-flex items-center gap-1 text-red-700 hover:underline cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              Xóa
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
+        /* Guard Shift Roster Tab */
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+          <form
+            onSubmit={handleAddGuard}
+            className="xl:col-span-4 bg-white border border-slate-200 rounded-xl p-5 space-y-4"
+          >
+            <div className="space-y-1">
+              <h2 className="text-sm font-semibold text-slate-900">Phân ca trực cho Bảo vệ</h2>
+              <p className="text-xs text-slate-500 leading-relaxed">
+                Gắn email tài khoản Google của bảo vệ vào Ca ngày (trước 08:00) hoặc Ca tối (trước 23:00) để hệ thống tự mở đúng checklist ca trực của họ.
+              </p>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <div className="space-y-1">
+                <label htmlFor="guard-email" className="block font-medium text-slate-700">
+                  Email Google của bảo vệ *
+                </label>
+                <input
+                  id="guard-email"
+                  type="email"
+                  required
+                  value={guardEmail}
+                  onChange={(e) => setGuardEmail(e.target.value)}
+                  placeholder="baove.cangay@gmail.com"
+                  className="w-full min-h-[40px] px-3 py-2 text-sm text-slate-900 bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label htmlFor="guard-fullname" className="block font-medium text-slate-700">
+                  Họ và tên bảo vệ *
+                </label>
+                <input
+                  id="guard-fullname"
+                  type="text"
+                  required
+                  value={guardName}
+                  onChange={(e) => setGuardName(e.target.value)}
+                  placeholder="Nguyễn Văn Hùng"
+                  className="w-full min-h-[40px] px-3 py-2 text-sm text-slate-900 bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label htmlFor="guard-shift" className="block font-medium text-slate-700">
+                  Ca trực phụ trách
+                </label>
+                <select
+                  id="guard-shift"
+                  value={guardShift}
+                  onChange={(e) => setGuardShift(e.target.value as AssignedShift)}
+                  className="w-full min-h-[40px] px-3 py-2 text-xs text-slate-900 bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                >
+                  <option value="morning">Ca ngày (A · Trước giờ hoạt động)</option>
+                  <option value="evening">Ca tối (B · Sau khi đóng cửa lễ tân)</option>
+                  <option value="both">Linh hoạt (Cả Ca ngày & Ca tối)</option>
+                </select>
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={savingGuard}
+              className="w-full min-h-[44px] px-4 py-2.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+            >
+              <UserCheck className="w-4 h-4" />
+              {savingGuard ? 'Đang lưu...' : 'Lưu phân ca bảo vệ'}
+            </button>
+          </form>
+
+          <div className="xl:col-span-8 bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-slate-900">Danh sách phân ca bảo vệ</h3>
+              <span className="text-xs font-mono text-slate-500">{roster.length} nhân sự</span>
+            </div>
+
+            {roster.length === 0 ? (
+              <div className="p-8 text-center space-y-1.5">
+                <p className="text-sm font-medium text-slate-900">Chưa cấu hình phân ca cố định</p>
+                <p className="text-xs text-slate-500">
+                  Mặc định hệ thống vẫn tự nhận diện Ca ngày hoặc Ca tối theo giờ hiện tại khi bất kỳ bảo vệ nào đăng nhập.
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-500">
+                      <th className="py-3 px-4 font-semibold">Bảo vệ</th>
+                      <th className="py-3 px-4 font-semibold">Ca phụ trách</th>
+                      <th className="py-3 px-4 font-semibold text-right">Thao tác</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {roster.map((g) => (
+                      <tr key={g.rosterId} className="hover:bg-slate-50">
+                        <td className="py-3 px-4">
+                          <p className="font-semibold text-slate-900">{g.fullName}</p>
+                          <p className="text-slate-500 font-mono text-[11px]">{g.email}</p>
+                        </td>
+                        <td className="py-3 px-4 text-slate-700 font-medium whitespace-nowrap">
+                          {labelAssignedShift(g.assignedShift)}
+                        </td>
+                        <td className="py-3 px-4 text-right whitespace-nowrap">
+                          {confirmDeleteId === g.rosterId ? (
+                            <span className="inline-flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteGuard(g.rosterId)}
+                                className="text-red-700 font-semibold hover:underline cursor-pointer"
+                              >
+                                Xác nhận xóa
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="text-slate-500 hover:text-slate-900 cursor-pointer"
+                              >
+                                Hủy
+                              </button>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(g.rosterId)}
+                              className="inline-flex items-center gap-1 text-red-700 hover:underline cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              Xóa
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

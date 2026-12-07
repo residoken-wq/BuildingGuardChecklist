@@ -1,0 +1,6 @@
+{
+  "name": "An Ninh Ca Trực — Checklist Bảo Vệ",
+  "description": "Hệ thống checklist kiểm tra ca trực bảo vệ (ca ngày & ca tối), ghi nhận thời gian hoàn thành từng mục, đính kèm ảnh sự cố, dashboard tổng hợp Admin, xuất PDF/hình ảnh và phân quyền email nhận báo cáo.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
