@@ -1,17 +1,21 @@
 import {
+  auth,
   collection,
+  db,
   deleteDoc,
   doc,
   getDoc,
   getDocs,
+  handleFirestoreError,
   limit,
+  OperationType,
   orderBy,
   query,
   serverTimestamp,
   setDoc,
   updateDoc,
   where,
-} from 'firebase/firestore';
+} from '../firebase';
 import {
   createEmptyItems,
   DEFAULT_EXPORT_CONFIG,
@@ -20,7 +24,6 @@ import {
   sanitizeId,
   SHIFT_DEFINITIONS,
 } from '../constants/checklist';
-import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import type {
   AssignedShift,
   ChecklistItemRecord,

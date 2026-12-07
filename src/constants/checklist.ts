@@ -1,6 +1,6 @@
 import type { ChecklistItemRecord, ChecklistTemplateItem, ExportConfig, ShiftType } from '../types';
 
-export const BOOTSTRAPPED_ADMIN_EMAIL = 'resido.ken@gmail.com';
+export const BOOTSTRAPPED_ADMIN_EMAIL = '';
 
 export const ORIGINAL_CHECKLIST_PDF_URL =
   '/assets/aistudio/Checklist_ki_m_tra_c_a_B_o_v__3ae9f8ff.pdf';

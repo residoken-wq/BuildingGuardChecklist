@@ -1,7 +1,6 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import { auth, googleProvider, onAuthStateChanged, signInWithPopup, signOut, type User } from '../firebase';
 import { BOOTSTRAPPED_ADMIN_EMAIL } from '../constants/checklist';
-import { auth, googleProvider } from '../firebase';
 import {
   checkIsRegisteredAdmin,
   ensureUserProfile,
