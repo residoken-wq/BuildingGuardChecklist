@@ -112,7 +112,7 @@ export const SingleReportPrintSheet = React.forwardRef<HTMLDivElement, SingleShe
           <div>
             <span className="text-slate-600">Người kiểm tra: </span>
             <span className="font-semibold text-slate-900">{report.guardName}</span>
-            <span className="text-slate-400 ml-2">({report.guardEmail})</span>
+            {report.guardEmail && <span className="text-slate-400 ml-2">({report.guardEmail})</span>}
           </div>
           <div>
             <span className="text-slate-600">Thời gian hoàn thành: </span>

@@ -131,7 +131,7 @@ export default function App() {
           { id: 'dashboard', label: 'Dashboard tổng hợp', shortLabel: 'Tổng hợp', icon: BarChart3 },
           { id: 'checklist', label: 'Checklist ca trực', shortLabel: 'Checklist', icon: ClipboardCheck },
           { id: 'export', label: 'Xuất PDF & Hình ảnh', shortLabel: 'Xuất file', icon: Download },
-          { id: 'recipients', label: 'Email nhận báo cáo', shortLabel: 'Phân quyền', icon: Mail },
+          { id: 'recipients', label: 'Tài khoản & email báo cáo', shortLabel: 'Phân quyền', icon: Mail },
         ]
       : role === 'recipient'
         ? [
