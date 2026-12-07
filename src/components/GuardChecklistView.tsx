@@ -349,7 +349,30 @@ export function GuardChecklistView({
     }
   };
 
+  // Every item reported as "Bất thường" must have at least one photo (also enforced by the server).
+  const itemsMissingPhoto = useMemo(
+    () =>
+      items
+        .map((it, idx) => ({ it, no: idx + 1 }))
+        .filter(({ it }) => it.status === 'issue' && !photos.some((p) => p.itemIndex === it.itemIndex)),
+    [items, photos],
+  );
+
   const handleSubmitClick = () => {
+    if (itemsMissingPhoto.length > 0) {
+      setExpandedNotes((prev) => ({
+        ...prev,
+        ...Object.fromEntries(itemsMissingPhoto.map(({ it }) => [it.itemIndex, true])),
+      }));
+      setFeedback({
+        type: 'err',
+        text: `Mục ${itemsMissingPhoto.map(({ no }) => no).join(', ')} báo Bất thường nhưng chưa có ảnh. Vui lòng chụp ít nhất 1 ảnh hiện trường cho mỗi mục trước khi nộp.`,
+      });
+      document
+        .getElementById(`checklist-item-${itemsMissingPhoto[0].it.itemIndex}`)
+        ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
     if (summary.completedCount < items.length) {
       setConfirmIncompleteOpen(true);
     } else {
@@ -605,7 +628,7 @@ export function GuardChecklistView({
               expandedNotes[tpl.itemIndex] || rec.status === 'issue' || Boolean(rec.note) || itemPhotos.length > 0;
 
             return (
-              <div key={tpl.itemIndex} className="p-5 space-y-3.5">
+              <div key={tpl.itemIndex} id={`checklist-item-${tpl.itemIndex}`} className="p-5 space-y-3.5 scroll-mt-24">
                 <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
                   <div className="flex items-start gap-3.5 min-w-0 flex-1">
                     <span className="font-mono text-xs font-semibold text-slate-400 tabular-nums pt-0.5 shrink-0 w-5">
@@ -721,7 +744,9 @@ export function GuardChecklistView({
                     <div className="flex flex-wrap items-center gap-3">
                       {!isSubmitted && (
                         <label
-                          className={`min-h-[40px] px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-800 inline-flex items-center gap-2 transition-colors cursor-pointer ${
+                          className={`min-h-[40px] px-3.5 py-2 rounded-lg border bg-white hover:bg-slate-50 text-xs font-medium text-slate-800 inline-flex items-center gap-2 transition-colors cursor-pointer ${
+                            itemPhotos.length === 0 && rec.status === 'issue' ? 'border-red-400 ring-1 ring-red-200' : 'border-slate-300'
+                          } ${
                             uploadingItem === tpl.itemIndex ? 'opacity-60 pointer-events-none' : ''
                           }`}
                         >
@@ -741,8 +766,8 @@ export function GuardChecklistView({
                         </label>
                       )}
                       {itemPhotos.length === 0 && rec.status === 'issue' && (
-                        <span className="text-xs text-amber-700">
-                          Khuyến nghị đính kèm ít nhất 1 ảnh hiện trường khi có bất thường.
+                        <span className="text-xs font-medium text-red-700">
+                          Bắt buộc chụp ít nhất 1 ảnh hiện trường khi báo Bất thường.
                         </span>
                       )}
                     </div>
