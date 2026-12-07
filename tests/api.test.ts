@@ -6,6 +6,7 @@ import { purgeOldActivity } from '../server/activity';
 import { sendOverdueSubmitEmails } from '../server/submitEmail';
 import { bootstrapAdmin, closeDb, initDb } from '../server/db';
 import { createApp } from '../server/index';
+import { todayInVietnam } from '../server/routes/api';
 import { isIpAllowed, parseAllowList } from '../server/ipAllow';
 import { normalizePhone } from '../server/phone';
 
@@ -395,9 +396,9 @@ describe('BuildingGuardChecklist API & RBAC', () => {
     // Report created by a phone-only guard carries no fake email
     const items = createEmptyItems().map((it) => ({ ...it, status: 'ok' as const }));
     const draft = await request(app)
-      .put(`/api/reports/2026-12-08_evening_${created.body.id}/draft`)
+      .put(`/api/reports/2026-11-08_evening_${created.body.id}/draft`)
       .set('Cookie', phoneCookie)
-      .send({ date: '2026-12-08', shiftType: 'evening', items });
+      .send({ date: '2026-11-08', shiftType: 'evening', items });
     expect(draft.status).toBe(200);
     expect(draft.body.guardEmail).toBe('');
 
@@ -466,11 +467,11 @@ describe('BuildingGuardChecklist API & RBAC', () => {
     // Guard reports now use the new item list; titles are stored with the report
     const guardItems = createEmptyItems('evening').map((it) => ({ ...it, status: 'ok' as const }));
     expect(guardItems.map((i) => i.itemIndex)).toContain(added.itemIndex);
-    const reportId = `2026-12-09_evening_${guard1Uid}`;
+    const reportId = `2026-11-09_evening_${guard1Uid}`;
     const draft = await request(app)
       .put(`/api/reports/${reportId}/draft`)
       .set('Cookie', guard1Cookie)
-      .send({ date: '2026-12-09', shiftType: 'evening', items: guardItems });
+      .send({ date: '2026-11-09', shiftType: 'evening', items: guardItems });
     expect(draft.status).toBe(200);
     expect(draft.body.items.find((i: { itemIndex: number }) => i.itemIndex === added.itemIndex).title).toBe(added.title);
 
@@ -478,7 +479,7 @@ describe('BuildingGuardChecklist API & RBAC', () => {
     const forged = await request(app)
       .put(`/api/reports/${reportId}/draft`)
       .set('Cookie', guard1Cookie)
-      .send({ date: '2026-12-09', shiftType: 'evening', items: [...guardItems, { itemIndex: 999, status: 'ok' }] });
+      .send({ date: '2026-11-09', shiftType: 'evening', items: [...guardItems, { itemIndex: 999, status: 'ok' }] });
     expect(forged.status).toBe(400);
 
     // Renaming the item later does not change the stored report
@@ -489,7 +490,7 @@ describe('BuildingGuardChecklist API & RBAC', () => {
     const submit = await request(app)
       .post(`/api/reports/${reportId}/submit`)
       .set('Cookie', guard1Cookie)
-      .send({ date: '2026-12-09', shiftType: 'evening', items: guardItems });
+      .send({ date: '2026-11-09', shiftType: 'evening', items: guardItems });
     expect(submit.status).toBe(200);
     expect(submit.body.items.find((i: { itemIndex: number }) => i.itemIndex === added.itemIndex).title).toBe('Tên mới');
 
@@ -540,11 +541,11 @@ describe('BuildingGuardChecklist API & RBAC', () => {
     expect(addRec.status).toBe(200);
 
     const okItems = createEmptyItems('evening').map((it) => ({ ...it, status: 'ok' as const, completedAt: new Date().toISOString() }));
-    const reportId = `2026-12-20_evening_${guard1Uid}`;
+    const reportId = `2026-11-20_evening_${guard1Uid}`;
     const submit = await request(app)
       .post(`/api/reports/${reportId}/submit`)
       .set('Cookie', guard1Cookie)
-      .send({ date: '2026-12-20', shiftType: 'evening', items: okItems });
+      .send({ date: '2026-11-20', shiftType: 'evening', items: okItems });
     expect(submit.status).toBe(200);
     expect(submit.body.emailPending).toBe(true);
 
@@ -557,7 +558,7 @@ describe('BuildingGuardChecklist API & RBAC', () => {
     const sent = await request(app)
       .post(`/api/reports/${reportId}/email`)
       .set('Cookie', guard1Cookie)
-      .send({ pdfBase64: `data:application/pdf;base64,${fakePdf}`, pdfFilename: 'Checklist_2026-12-20_CaB.pdf' });
+      .send({ pdfBase64: `data:application/pdf;base64,${fakePdf}`, pdfFilename: 'Checklist_2026-11-20_CaB.pdf' });
     expect(sent.status).toBe(200);
     expect(sent.body.recipientCount).toBe(1);
     expect(sent.body.withPdf).toBe(true);
@@ -572,11 +573,11 @@ describe('BuildingGuardChecklist API & RBAC', () => {
     expect(again.body.alreadyHandled).toBe(true);
 
     // Fallback: the PDF never arrives → the cron job sends the summary without it
-    const reportId2 = `2026-12-21_evening_${guard1Uid}`;
+    const reportId2 = `2026-11-21_evening_${guard1Uid}`;
     const submit2 = await request(app)
       .post(`/api/reports/${reportId2}/submit`)
       .set('Cookie', guard1Cookie)
-      .send({ date: '2026-12-21', shiftType: 'evening', items: okItems });
+      .send({ date: '2026-11-21', shiftType: 'evening', items: okItems });
     expect(submit2.body.emailPending).toBe(true);
     expect(await sendOverdueSubmitEmails('http://localhost')).toBe(0); // not due yet
     // (reports submitted by earlier tests are also still waiting, so at least this one)
@@ -591,9 +592,32 @@ describe('BuildingGuardChecklist API & RBAC', () => {
     expect(cfg.emailOnSubmit).toBe(true);
     expect((await request(app).put('/api/export-config').set('Cookie', adminCookie).send({ ...cfg, emailOnSubmit: false })).status).toBe(200);
     const submit3 = await request(app)
-      .post(`/api/reports/2026-12-22_evening_${guard1Uid}/submit`)
+      .post(`/api/reports/2026-11-22_evening_${guard1Uid}/submit`)
       .set('Cookie', guard1Cookie)
-      .send({ date: '2026-12-22', shiftType: 'evening', items: okItems });
+      .send({ date: '2026-11-22', shiftType: 'evening', items: okItems });
     expect(submit3.body.emailPending).toBe(false);
+  });
+  it('refuses reports for tomorrow or later (Vietnam date)', async () => {
+    const tomorrow = todayInVietnam(new Date(Date.now() + 24 * 3600 * 1000));
+    const items = createEmptyItems('morning').map((it) => ({ ...it, status: 'ok' as const }));
+    for (const route of ['draft', 'submit'] as const) {
+      const r = request(app)[route === 'draft' ? 'put' : 'post'](`/api/reports/${tomorrow}_morning_${guard1Uid}/${route}`);
+      const res = await r.set('Cookie', guard1Cookie).send({ date: tomorrow, shiftType: 'morning', items });
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe('future_date');
+    }
+    // Admins cannot either
+    const admin = await request(app)
+      .put(`/api/reports/${tomorrow}_morning_x/draft`)
+      .set('Cookie', adminCookie)
+      .send({ date: tomorrow, shiftType: 'morning', items });
+    expect(admin.status).toBe(400);
+    // Today is fine (admin account: guard 1 already has today's reports from earlier tests)
+    const today = todayInVietnam();
+    const ok = await request(app)
+      .put(`/api/reports/${today}_morning_admin-check/draft`)
+      .set('Cookie', adminCookie)
+      .send({ date: today, shiftType: 'morning', items });
+    expect([ok.status, ok.body.error]).toEqual([200, undefined]);
   });
 });

@@ -122,6 +122,8 @@ export function GuardChecklistView({
   const activeReportId = existingReport?.reportId || currentReportId;
   const isSubmitted = existingReport?.status === 'submitted';
   const shiftMeta = SHIFT_DEFINITIONS[selectedShift];
+  const todayStr = formatDateISO(now);
+  const isFutureDate = selectedDate > todayStr;
   const currentHourShift = detectActiveShiftForHour(now);
 
   // Sync local items + photos when switching date/shift or when existingReport changes
@@ -383,6 +385,10 @@ export function GuardChecklistView({
   );
 
   const handleSubmitClick = () => {
+    if (isFutureDate) {
+      setFeedback({ type: 'err', text: 'Không thể nộp báo cáo cho ngày trong tương lai.' });
+      return;
+    }
     if (itemsMissingPhoto.length > 0) {
       setExpandedNotes((prev) => ({
         ...prev,
@@ -534,7 +540,17 @@ export function GuardChecklistView({
               type="date"
               aria-label="Chọn ngày trực"
               value={selectedDate}
-              onChange={(e) => setSelectedDate(e.target.value)}
+              max={todayStr}
+              onChange={(e) => {
+                const v = e.target.value;
+                // Reports for tomorrow / future dates are not allowed (also enforced by the server).
+                if (v && v > todayStr) {
+                  setSelectedDate(todayStr);
+                  setFeedback({ type: 'err', text: 'Không thể làm báo cáo cho ngày trong tương lai. Đã chọn lại hôm nay.' });
+                  return;
+                }
+                if (v) setSelectedDate(v);
+              }}
               className="min-h-[40px] px-3 py-1.5 text-xs font-mono text-slate-800 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
           </div>
