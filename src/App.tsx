@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   BarChart3,
   ClipboardCheck,
@@ -8,12 +8,19 @@ import {
   Mail,
   RefreshCw,
 } from 'lucide-react';
-import { AdminDashboardView } from './components/AdminDashboardView';
 import { AuthGate } from './components/AuthGate';
-import { ExportCenterView } from './components/ExportCenterView';
 import { GuardChecklistView } from './components/GuardChecklistView';
-import { RecipientsAdminView } from './components/RecipientsAdminView';
 import { SetPasswordView } from './components/SetPasswordView';
+
+const AdminDashboardView = lazy(() =>
+  import('./components/AdminDashboardView').then((m) => ({ default: m.AdminDashboardView })),
+);
+const ExportCenterView = lazy(() =>
+  import('./components/ExportCenterView').then((m) => ({ default: m.ExportCenterView })),
+);
+const RecipientsAdminView = lazy(() =>
+  import('./components/RecipientsAdminView').then((m) => ({ default: m.RecipientsAdminView })),
+);
 import { DEFAULT_EXPORT_CONFIG, ORIGINAL_CHECKLIST_PDF_URL } from './constants/checklist';
 import { useAuth } from './context/AuthContext';
 import {
@@ -227,7 +234,7 @@ export default function App() {
               type="button"
               disabled={loadingData}
               onClick={loadAllData}
-              className="min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60"
+              className="min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loadingData ? 'animate-spin' : ''}`} />
               <span className="hidden sm:inline">Làm mới</span>
@@ -237,7 +244,7 @@ export default function App() {
               type="button"
               onClick={logout}
               aria-label="Đăng xuất"
-              className="lg:hidden min-h-[36px] min-w-[36px] rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 inline-flex items-center justify-center cursor-pointer"
+              className="lg:hidden min-h-[44px] min-w-[44px] rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 inline-flex items-center justify-center cursor-pointer"
             >
               <LogOut className="w-4 h-4" />
             </button>
@@ -245,53 +252,63 @@ export default function App() {
         </header>
 
         {/* Active View Canvas */}
-        <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
-          {activeTab === 'checklist' && (
-            <GuardChecklistView
-              reports={reports}
-              exportConfig={exportConfig}
-              onReportsChanged={loadAllData}
-            />
-          )}
+        <main
+          className={`flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 ${
+            navItems.length > 1 ? 'pb-24 lg:pb-6' : ''
+          }`}
+        >
+          <Suspense
+            fallback={
+              <div className="py-12 text-center text-sm text-slate-500">Đang tải giao diện...</div>
+            }
+          >
+            {activeTab === 'checklist' && (
+              <GuardChecklistView
+                reports={reports}
+                exportConfig={exportConfig}
+                onReportsChanged={loadAllData}
+              />
+            )}
 
-          {activeTab === 'dashboard' && (role === 'admin' || role === 'recipient') && (
-            <AdminDashboardView
-              reports={reports}
-              recipients={recipients}
-              exportConfig={exportConfig}
-              isAdmin={role === 'admin'}
-              currentUserName={displayName}
-              loading={loadingData}
-              onReportsChanged={loadAllData}
-            />
-          )}
+            {activeTab === 'dashboard' && (role === 'admin' || role === 'recipient') && (
+              <AdminDashboardView
+                reports={reports}
+                recipients={recipients}
+                exportConfig={exportConfig}
+                isAdmin={role === 'admin'}
+                currentUserName={displayName}
+                loading={loadingData}
+                onReportsChanged={loadAllData}
+              />
+            )}
 
-          {activeTab === 'export' && (role === 'admin' || role === 'recipient') && (
-            <ExportCenterView
-              reports={reports}
-              recipients={recipients}
-              exportConfig={exportConfig}
-              exportHistory={exportHistory}
-              isAdmin={role === 'admin'}
-              currentUserName={displayName}
-              onConfigSaved={setExportConfig}
-              onHistoryChanged={loadAllData}
-            />
-          )}
+            {activeTab === 'export' && (role === 'admin' || role === 'recipient') && (
+              <ExportCenterView
+                reports={reports}
+                recipients={recipients}
+                exportConfig={exportConfig}
+                exportHistory={exportHistory}
+                isAdmin={role === 'admin'}
+                currentUserName={displayName}
+                onConfigSaved={setExportConfig}
+                onHistoryChanged={loadAllData}
+              />
+            )}
 
-          {activeTab === 'recipients' && role === 'admin' && (
-            <RecipientsAdminView
-              recipients={recipients}
-              roster={roster}
-              onRefresh={loadAllData}
-            />
-          )}
+            {activeTab === 'recipients' && role === 'admin' && (
+              <RecipientsAdminView
+                recipients={recipients}
+                roster={roster}
+                onRefresh={loadAllData}
+              />
+            )}
+          </Suspense>
         </main>
       </div>
 
-      {/* Mobile Fixed Bottom Navigation (compact 56px, only when >1 tab) */}
+      {/* Mobile Fixed Bottom Navigation (compact, safe-area aware, only when >1 tab) */}
       {navItems.length > 1 && (
-        <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-14 bg-white/95 backdrop-blur-md border-t border-slate-200 flex items-center justify-around px-1">
+        <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-40 min-h-[56px] pb-[env(safe-area-inset-bottom)] bg-white/95 backdrop-blur-md border-t border-slate-200 flex items-center justify-around px-1">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;

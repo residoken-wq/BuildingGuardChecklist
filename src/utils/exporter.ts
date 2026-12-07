@@ -1,7 +1,5 @@
-import { toPng } from 'html-to-image';
-import { jsPDF } from 'jspdf';
 import { SHIFT_DEFINITIONS } from '../constants/checklist';
-import type { ExportFormat, PeriodType, ReportRecipient, ShiftReport } from '../types';
+import type { ExportFormat, PeriodType, ShiftReport } from '../types';
 import { formatDateVN, formatTimeHM, formatTimeHMS, labelShiftShort } from './format';
 
 function triggerDownload(url: string, filename: string) {
@@ -14,6 +12,7 @@ function triggerDownload(url: string, filename: string) {
 }
 
 export async function exportElementToPng(element: HTMLElement, filenameBase: string): Promise<void> {
+  const { toPng } = await import('html-to-image');
   const dataUrl = await toPng(element, {
     pixelRatio: 2,
     backgroundColor: '#ffffff',
@@ -22,7 +21,11 @@ export async function exportElementToPng(element: HTMLElement, filenameBase: str
   triggerDownload(dataUrl, `${filenameBase}.png`);
 }
 
-async function buildPdfDoc(element: HTMLElement): Promise<jsPDF> {
+async function buildPdfDoc(element: HTMLElement) {
+  const [{ toPng }, { jsPDF }] = await Promise.all([
+    import('html-to-image'),
+    import('jspdf'),
+  ]);
   const dataUrl = await toPng(element, {
     pixelRatio: 2,
     backgroundColor: '#ffffff',

@@ -74,6 +74,17 @@
   - `npm run build`: pass.
   - (Chưa gửi email thật vì không có thông tin SMTP thật — `isSmtpConfigured()` tự động ghi log `skipped` khi `SMTP_HOST` là placeholder).
 
+### T6 — Mobile & UX
+- **Đã làm:**
+  - Thêm [public/manifest.webmanifest](file:///public/manifest.webmanifest) và [public/icon.svg](file:///public/icon.svg), gắn link manifest + `viewport-fit=cover` + `theme-color` vào [index.html](file:///index.html) để hỗ trợ "Thêm vào màn hình chính" (PWA cơ bản).
+  - Thêm rule `@media (max-width: 767px) { input, select, textarea { font-size: 16px !important; } }` trong [src/index.css](file:///src/index.css) để tránh tự động zoom khi focus input trên iOS.
+  - Thêm `pb-24 lg:pb-6` trên `<main>` và `pb-[env(safe-area-inset-bottom)]` trên bottom nav `lg:hidden` trong [src/App.tsx](file:///src/App.tsx) để không che nút "Nộp báo cáo" ở màn hình nhỏ (360×640, 390×844); nâng nút header mobile lên `min-h-[44px] min-w-[44px]`.
+  - Code-split `AdminDashboardView` (`recharts`), `ExportCenterView`, `RecipientsAdminView` bằng `React.lazy` + `Suspense` trong [src/App.tsx](file:///src/App.tsx), và dynamic import `html-to-image` + `jspdf` trong [src/utils/exporter.ts](file:///src/utils/exporter.ts).
+  - Kiểm tra `capture="environment"` và tự động lưu nháp khi đổi trạng thái mục đã có sẵn trong [src/components/GuardChecklistView.tsx](file:///src/components/GuardChecklistView.tsx).
+- **Kiểm chứng:**
+  - `npm run lint` (`tsc --noEmit`): pass.
+  - `npm run build`: pass — bundle chính giảm từ ~1,192 kB xuống 301 kB (89.99 kB gzip); `AdminDashboardView` (445 kB), `jspdf` (399 kB), `ExportCenterView`, `RecipientsAdminView` được tách chunk riêng.
+
 ---
 
 ## Câu hỏi cho owner
