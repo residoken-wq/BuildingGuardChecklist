@@ -1,7 +1,20 @@
 # Báo cáo tiến độ agy2 — BuildingGuardChecklist (Self-host)
 
 > Nhánh làm việc: `agy2/self-host`
-> Cập nhật liên tục theo từng task T1 → T8.
+> Trạng thái: **Hoàn thành T1 → T8** (chờ owner duyệt, không tự merge/deploy/push).
+
+## Tóm tắt kết quả cuối cùng
+
+Toàn bộ 8 task (`T1`–`T8`) đã được triển khai trên nhánh `agy2/self-host`:
+- **Kiến trúc self-host 1 container:** Node.js 22 + Express (`server/`) phục vụ cả REST API `/api/*` và static Vite SPA (`dist/`), lưu dữ liệu tại `./data/app.db` (SQLite `better-sqlite3` + migration SQL) và ảnh hiện trường tại `./data/uploads/` (`multer`).
+- **Xác thực & Phân quyền server-side:** Bỏ hoàn toàn Firebase / Google Sign-In; chuyển sang đăng nhập email + mật khẩu (`bcryptjs`, cookie JWT `httpOnly` `SameSite=Lax` hạn 30 ngày, rate-limit `express-rate-limit`), trang `/set-password` với token mời (72h) / đặt lại mật khẩu (1h). Kiểm tra 3 role (`admin`, `recipient`, `guard`) và thời gian nộp (`submittedAt`, `onTime`) hoàn toàn trên server.
+- **Email SMTP & Lịch tổng hợp:** Tích hợp `nodemailer` + `node-cron` (`Asia/Ho_Chi_Minh`) thay thế `mailto:`, hỗ trợ gửi báo cáo kèm PDF, cảnh báo tức thì khi có sự cố, tổng hợp ngày/tuần/tháng, nút "Gửi email thử" và nhật ký `email_log`.
+- **Mobile & Đóng gói:** Hỗ trợ `manifest.webmanifest`, safe-area bottom nav, cỡ chữ input 16px tránh zoom iOS, code-splitting (`React.lazy` + dynamic import `jspdf`/`html-to-image` giảm bundle chính xuống 301 kB), `Dockerfile` multi-stage non-root, `docker-compose.yml`, `deploy/README.md`, và `README.md`.
+- **Kiểm thử sau chỉnh sửa cuối:**
+  - `npm test` (`vitest run`): 1 file, 5/5 tests pass (`tests/api.test.ts`).
+  - `npm run lint` (`tsc --noEmit`): pass.
+  - `npm run build`: pass (`dist/` và `dist-server/index.js`).
+  - Lưu ý: Chưa chạy Docker trên host thật, chưa gửi email SMTP thật, và chưa smoke test trên điện thoại thật qua domain HTTPS (chờ owner điền `.env` và deploy lên VPS).
 
 ---
 
@@ -96,7 +109,21 @@
   - `npm run build`: pass.
   - (Không chạy docker build/deploy trên host theo quy tắc).
 
+### T8 — Kiểm thử & bàn giao
+- **Đã làm:**
+  - Cài `vitest`, `supertest`, `@types/supertest` và thêm script `"test": "vitest run"` trong [package.json](file:///package.json).
+  - Tạo [tests/api.test.ts](file:///tests/api.test.ts) kiểm thử: `/api/health`, login/set-password/sai mật khẩu, guard bị chặn gọi API admin (403), guard không sửa được báo cáo người khác hoặc báo cáo đã nộp (403), recipient `issues_only` chỉ thấy báo cáo có `issueCount > 0`.
+  - Cập nhật [README.md](file:///README.md) hướng dẫn chạy dev, biến môi trường, kiểm thử và liên kết tới [deploy/README.md](file:///deploy/README.md).
+- **Kiểm chứng:**
+  - `npm test`: 5/5 tests pass (`tests/api.test.ts`).
+  - `npm run lint` (`tsc --noEmit`): pass.
+  - `npm run build`: pass.
+
 ---
 
 ## Câu hỏi cho owner
-- Chưa có câu hỏi phát sinh ở T1. (Thông tin domain public, SMTP host/port/TLS, `MAIL_FROM`, và `ADMIN_EMAIL` sẽ dùng placeholder trong `.env.example` để owner điền trực tiếp vào `.env` trên VPS).
+1. **Domain public cho Nginx Proxy Manager:** Owner sẽ dùng domain nào để điền vào `APP_URL=https://<DOMAIN>` và cấu hình Proxy Host trên NPM (`192.168.250.10`)?
+2. **Thông tin SMTP:** Owner cung cấp/điền trực tiếp vào `.env` trên VPS các giá trị `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`.
+3. **Email Admin bootstrap:** Owner điền email admin ban đầu vào `ADMIN_EMAIL` trong `.env` trên VPS (mặc định placeholder hiện tại là `admin@example.com`).
+4. **Dữ liệu cũ từ Firestore:** Mặc định hiện tại là bắt đầu database SQLite mới; xác nhận giúp không cần script migrate dữ liệu từ Firestore cũ.
+5. **Smoke test thực tế:** Sau khi owner deploy lên VPS và trỏ domain HTTPS, cần test thủ công trên điện thoại thật: đăng nhập → làm checklist → chụp ảnh → nộp → kiểm tra recipient nhận email cảnh báo.
