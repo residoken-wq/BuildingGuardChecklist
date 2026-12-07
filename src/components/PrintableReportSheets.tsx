@@ -1,7 +1,7 @@
 import React from 'react';
-import { itemNumber, reportItemRows, reportItemTitle, SHIFT_DEFINITIONS } from '../constants/checklist';
+import { itemNumber, reportItemRows, reportItemTitle, SHIFT_DEFINITIONS, shiftDeadline } from '../constants/checklist';
 import type { IncidentPhoto, PeriodType, ShiftReport, ShiftType } from '../types';
-import { formatDateISO, formatDateVN, formatTimeHM, formatTimeHMS, labelShiftShort } from '../utils/format';
+import { formatDateVN, formatTimeHM, formatTimeHMS, labelShiftShort } from '../utils/format';
 
 interface SingleSheetProps {
   report: ShiftReport;
@@ -183,15 +183,20 @@ interface PeriodSheetProps {
 
 const SHIFT_ORDER: ShiftType[] = ['morning', 'evening'];
 
-function shiftCellText(r: ShiftReport | undefined, date: string, today: string): { text: string; color: string } {
-  if (!r) return date > today ? { text: '—', color: 'text-slate-400' } : { text: 'Không có báo cáo', color: 'text-red-700' };
+/** A shift counts as missing only once its report deadline has passed. */
+function isShiftDue(shiftType: ShiftType, date: string, now = new Date()): boolean {
+  const deadline = shiftDeadline(shiftType, date);
+  return deadline ? deadline.getTime() < now.getTime() : true;
+}
+
+function shiftCellText(r: ShiftReport | undefined, date: string, shiftType: ShiftType): { text: string; color: string } {
+  if (!r) return isShiftDue(shiftType, date) ? { text: 'Không có báo cáo', color: 'text-red-700' } : { text: '—', color: 'text-slate-400' };
   if (r.status !== 'submitted') return { text: 'Chưa nộp', color: 'text-amber-700' };
   return r.onTime ? { text: 'Đúng hạn', color: 'text-emerald-700' } : { text: 'Trễ hạn', color: 'text-amber-700' };
 }
 
 /** Monthly view: one row per day, one column group per shift, so missing shifts stand out. */
 function MonthlyComplianceTable({ dates, reports }: { dates: string[]; reports: ShiftReport[] }) {
-  const today = formatDateISO(new Date());
   const byKey = new Map<string, ShiftReport>();
   for (const r of reports) {
     const key = `${r.date}_${r.shiftType}`;
@@ -226,7 +231,7 @@ function MonthlyComplianceTable({ dates, reports }: { dates: string[]; reports: 
             <td className="border border-slate-800 px-2 py-1 font-mono">{formatDateVN(d)}</td>
             {SHIFT_ORDER.map((t) => {
               const r = byKey.get(`${d}_${t}`);
-              const cell = shiftCellText(r, d, today);
+              const cell = shiftCellText(r, d, t);
               return (
                 <React.Fragment key={t}>
                   <td className="border border-slate-800 px-2 py-1">{r?.guardName || ''}</td>
@@ -306,15 +311,13 @@ function GuardStatsTable({ reports }: { reports: ShiftReport[] }) {
 export const PeriodSummaryPrintSheet = React.forwardRef<HTMLDivElement, PeriodSheetProps>(
   ({ periodType, periodLabel, buildingName, reports, photosByReport, expectedShifts, exportedBy, dates }, ref) => {
     const isMonthly = periodType === 'monthly' && Boolean(dates?.length);
-    const today = formatDateISO(new Date());
-    // Shifts that should exist by now but have no report at all.
+    // Shifts whose deadline has passed but that have no report at all.
     const missingShifts = isMonthly
-      ? dates!
-          .filter((d) => d <= today)
-          .reduce(
-            (acc, d) => acc + SHIFT_ORDER.filter((t) => !reports.some((r) => r.date === d && r.shiftType === t)).length,
-            0,
-          )
+      ? dates!.reduce(
+          (acc, d) =>
+            acc + SHIFT_ORDER.filter((t) => isShiftDue(t, d) && !reports.some((r) => r.date === d && r.shiftType === t)).length,
+          0,
+        )
       : 0;
     const submitted = reports.filter((r) => r.status === 'submitted');
     const onTimeCount = submitted.filter((r) => r.onTime).length;
@@ -396,7 +399,7 @@ export const PeriodSummaryPrintSheet = React.forwardRef<HTMLDivElement, PeriodSh
         {isMonthly && (
           <>
             <p className="text-xs text-slate-700 -mt-3 mb-5">
-              Ca không có báo cáo (đến hôm nay): <span className={`font-semibold font-mono ${missingShifts ? 'text-red-700' : 'text-emerald-700'}`}>{missingShifts}</span>
+              Ca đã quá hạn mà không có báo cáo: <span className={`font-semibold font-mono ${missingShifts ? 'text-red-700' : 'text-emerald-700'}`}>{missingShifts}</span>
               {' · '}Đã nộp trễ hạn: <span className="font-semibold font-mono text-amber-700">{submitted.length - onTimeCount}</span>
             </p>
             <h2 className="text-sm font-bold text-slate-900 mb-2">1. Tình trạng nộp báo cáo theo ngày</h2>
