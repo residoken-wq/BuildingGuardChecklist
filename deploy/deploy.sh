@@ -105,8 +105,8 @@ docker pull "$IMAGE:$TAG" >/dev/null || die "cannot pull $IMAGE:$TAG (private pa
 NEW="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$IMAGE:$TAG" | grep "^$IMAGE@" | head -n1)"
 [ -n "$NEW" ] || die "cannot resolve digest for $IMAGE:$TAG"
 
-if [ "$NEW" = "$CURRENT" ] && compose ps --status running -q app | grep -q .; then
-  log "already running $NEW — nothing to do"
+if [ "$NEW" = "$CURRENT" ] && [ "$APP_PORT" = "${SAVED_PORT:-}" ] && compose ps --status running -q app | grep -q .; then
+  log "already running $NEW on port $APP_PORT — nothing to do"
   exit 0
 fi
 
