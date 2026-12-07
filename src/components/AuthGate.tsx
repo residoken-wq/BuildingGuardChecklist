@@ -1,14 +1,48 @@
-import { Clock, FileText, ShieldCheck } from 'lucide-react';
+import React, { useState } from 'react';
+import { ArrowLeft, Clock, FileText, KeyRound, Mail, ShieldCheck } from 'lucide-react';
 import { ORIGINAL_CHECKLIST_PDF_URL, SHIFT_DEFINITIONS } from '../constants/checklist';
 import { useAuth } from '../context/AuthContext';
 
 export function AuthGate() {
-  const { signInWithGoogle, authError } = useAuth();
+  const { login, requestPasswordReset, authError } = useAuth();
+  const [mode, setMode] = useState<'login' | 'forgot'>('login');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [forgotMessage, setForgotMessage] = useState<string | null>(null);
+  const [forgotError, setForgotError] = useState<string | null>(null);
+
+  const handleLoginSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!email.trim() || !password) return;
+    setSubmitting(true);
+    try {
+      await login(email.trim(), password);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleForgotSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!email.trim()) return;
+    setSubmitting(true);
+    setForgotError(null);
+    setForgotMessage(null);
+    try {
+      const msg = await requestPasswordReset(email.trim());
+      setForgotMessage(msg);
+    } catch (err) {
+      setForgotError(err instanceof Error ? err.message : 'Có lỗi xảy ra.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col">
       <header className="w-full border-b border-slate-200 bg-white">
-        <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between gap-8">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
           <span className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
             An Ninh Ca Trực
           </span>
@@ -24,17 +58,17 @@ export function AuthGate() {
         </div>
       </header>
 
-      <main className="flex-1 flex items-center justify-center px-6 py-12">
-        <div className="max-w-5xl w-full grid grid-cols-1 lg:grid-cols-12 gap-10 items-stretch">
+      <main className="flex-1 flex items-center justify-center px-4 sm:px-6 py-8 sm:py-12">
+        <div className="max-w-5xl w-full grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-stretch">
           <div className="lg:col-span-7 flex flex-col justify-center space-y-6">
             <div className="space-y-3">
               <p className="text-xs font-medium text-blue-700 tracking-wide">
                 Hệ thống kiểm tra an ninh tòa nhà · 2 ca trực mỗi ngày
               </p>
-              <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 leading-tight [text-wrap:balance]">
+              <h1 className="text-2xl sm:text-4xl font-bold tracking-tight text-slate-900 leading-tight [text-wrap:balance]">
                 Checklist kiểm tra của Bảo vệ & Tổng hợp báo cáo ca trực
               </h1>
-              <p className="text-base text-slate-600 leading-relaxed max-w-xl">
+              <p className="text-sm sm:text-base text-slate-600 leading-relaxed max-w-xl">
                 Ghi nhận thời gian hoàn thành từng hạng mục, đính kèm ảnh hiện trường khi có bất thường, tổng hợp theo ngày/tuần/tháng và xuất báo cáo PDF hoặc hình ảnh cho Ban Quản lý.
               </p>
             </div>
@@ -69,48 +103,140 @@ export function AuthGate() {
           </div>
 
           <div className="lg:col-span-5 flex flex-col justify-center">
-            <div className="bg-white border border-slate-200 rounded-xl p-7 space-y-6">
+            <div className="bg-white border border-slate-200 rounded-xl p-6 sm:p-7 space-y-5">
               <div className="space-y-2">
                 <div className="w-10 h-10 rounded-lg bg-slate-900 text-white flex items-center justify-center">
-                  <ShieldCheck className="w-5 h-5" />
+                  {mode === 'login' ? (
+                    <ShieldCheck className="w-5 h-5" />
+                  ) : (
+                    <KeyRound className="w-5 h-5" />
+                  )}
                 </div>
-                <h2 className="text-xl font-semibold text-slate-900">Đăng nhập hệ thống</h2>
+                <h2 className="text-xl font-semibold text-slate-900">
+                  {mode === 'login' ? 'Đăng nhập hệ thống' : 'Quên mật khẩu'}
+                </h2>
                 <p className="text-sm text-slate-600 leading-relaxed">
-                  Sử dụng tài khoản Google đã được phân quyền (Bảo vệ trực ca, Quản trị viên hoặc Người nhận báo cáo).
+                  {mode === 'login'
+                    ? 'Sử dụng email và mật khẩu được cấp bởi Quản trị viên.'
+                    : 'Nhập email tài khoản để nhận liên kết đặt lại mật khẩu.'}
                 </p>
               </div>
 
-              {authError && (
-                <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
-                  {authError}
-                </div>
-              )}
+              {mode === 'login' ? (
+                <form onSubmit={handleLoginSubmit} className="space-y-4">
+                  {authError && (
+                    <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
+                      {authError}
+                    </div>
+                  )}
 
-              <button
-                type="button"
-                onClick={signInWithGoogle}
-                className="w-full min-h-[48px] px-4 py-3 rounded-lg bg-slate-900 hover:bg-slate-800 active:scale-[0.99] text-white text-sm font-medium flex items-center justify-center gap-3 transition-all cursor-pointer"
-              >
-                <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                  <path
-                    fill="#EA4335"
-                    d="M12 5.04c1.9 0 3.51.64 4.85 1.91l3.6-3.6C18.23 1.29 15.39 0 12 0 7.31 0 3.25 2.69 1.28 6.61l4.22 3.27C6.5 6.95 9.03 5.04 12 5.04z"
-                  />
-                  <path
-                    fill="#4285F4"
-                    d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58l3.7 2.87c2.16-1.99 3.72-4.93 3.72-8.69z"
-                  />
-                  <path
-                    fill="#FBBC05"
-                    d="M5.5 14.12A7.19 7.19 0 0 1 5.12 12c0-.74.13-1.45.38-2.12L1.28 6.61A11.96 11.96 0 0 0 0 12c0 1.94.46 3.77 1.28 5.39l4.22-3.27z"
-                  />
-                  <path
-                    fill="#34A853"
-                    d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.7-2.87c-1.08.72-2.45 1.16-4.23 1.16-2.97 0-5.5-1.91-6.5-4.84l-4.22 3.27C3.25 21.31 7.31 24 12 24z"
-                  />
-                </svg>
-                Đăng nhập bằng Google
-              </button>
+                  <div className="space-y-1.5">
+                    <label htmlFor="login-email" className="block text-xs font-medium text-slate-700">
+                      Email
+                    </label>
+                    <input
+                      id="login-email"
+                      type="email"
+                      inputMode="email"
+                      autoComplete="email"
+                      required
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="baove@example.com"
+                      className="w-full min-h-[44px] px-3 py-2.5 text-base border border-slate-200 rounded-lg bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="login-password"
+                      className="block text-xs font-medium text-slate-700"
+                    >
+                      Mật khẩu
+                    </label>
+                    <input
+                      id="login-password"
+                      type="password"
+                      autoComplete="current-password"
+                      required
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="••••••••"
+                      className="w-full min-h-[44px] px-3 py-2.5 text-base border border-slate-200 rounded-lg bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={submitting}
+                    className="w-full min-h-[48px] px-4 py-3 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-sm font-medium transition-all cursor-pointer"
+                  >
+                    {submitting ? 'Đang đăng nhập...' : 'Đăng nhập'}
+                  </button>
+
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMode('forgot');
+                        setForgotMessage(null);
+                        setForgotError(null);
+                      }}
+                      className="min-h-[44px] px-2 text-xs font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+                    >
+                      Quên mật khẩu?
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <form onSubmit={handleForgotSubmit} className="space-y-4">
+                  {forgotError && (
+                    <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
+                      {forgotError}
+                    </div>
+                  )}
+                  {forgotMessage && (
+                    <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-800">
+                      {forgotMessage}
+                    </div>
+                  )}
+
+                  <div className="space-y-1.5">
+                    <label htmlFor="forgot-email" className="block text-xs font-medium text-slate-700">
+                      Email tài khoản
+                    </label>
+                    <input
+                      id="forgot-email"
+                      type="email"
+                      inputMode="email"
+                      autoComplete="email"
+                      required
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="baove@example.com"
+                      className="w-full min-h-[44px] px-3 py-2.5 text-base border border-slate-200 rounded-lg bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={submitting}
+                    className="w-full min-h-[48px] px-4 py-3 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-all cursor-pointer"
+                  >
+                    <Mail className="w-4 h-4" />
+                    {submitting ? 'Đang gửi...' : 'Gửi liên kết đặt lại mật khẩu'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setMode('login')}
+                    className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    Quay lại đăng nhập
+                  </button>
+                </form>
+              )}
 
               <div className="pt-4 border-t border-slate-100 space-y-2 text-xs text-slate-500">
                 <div className="flex items-center gap-2">
@@ -118,7 +244,7 @@ export function AuthGate() {
                   <span>Hệ thống tự nhận diện ca trực hiện tại theo khung giờ trực.</span>
                 </div>
                 <p>
-                  Báo cáo sau khi hoàn thành có thể xuất ra file PDF hoặc hình ảnh PNG để gửi cho người không cài ứng dụng.
+                  Báo cáo sau khi hoàn thành có thể xuất ra file PDF hoặc hình ảnh PNG để gửi cho Ban Quản lý.
                 </p>
               </div>
             </div>

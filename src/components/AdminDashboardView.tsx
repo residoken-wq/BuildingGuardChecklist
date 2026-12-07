@@ -23,7 +23,8 @@ import {
   listIncidentPhotos,
   logExportHistory,
   seedSampleShiftData,
-} from '../services/firestoreService';
+  sendReportEmail,
+} from '../services/api';
 import type {
   ExportConfig,
   IncidentPhoto,
@@ -33,9 +34,9 @@ import type {
   ShiftType,
 } from '../types';
 import {
-  buildMailtoHref,
   buildPeriodSummaryText,
   exportElementToPdf,
+  exportElementToPdfBase64,
   exportElementToPng,
 } from '../utils/exporter';
 import {
@@ -231,17 +232,48 @@ export function AdminDashboardView({
     }
   };
 
-  const forwardHref = useMemo(() => {
-    const body = buildPeriodSummaryText({
-      periodType,
-      periodLabel: periodInfo.label,
-      buildingName: exportConfig.buildingName,
-      reports: periodReports,
-      expectedShifts,
-    });
-    const subject = `[Tổng hợp Checklist Bảo vệ] ${periodInfo.label} - ${exportConfig.buildingName}`;
-    return buildMailtoHref(recipients, subject, body);
-  }, [periodType, periodInfo.label, exportConfig.buildingName, periodReports, expectedShifts, recipients]);
+  const [sendingEmail, setSendingEmail] = useState(false);
+
+  const handleSendSummaryEmail = async () => {
+    const activeEmails = recipients.filter((r) => r.active).map((r) => r.email);
+    if (activeEmails.length === 0) {
+      setBannerMsg('Chưa có người nhận email nào đang hoạt động.');
+      return;
+    }
+    setSendingEmail(true);
+    setBannerMsg(null);
+    try {
+      const bodyText = buildPeriodSummaryText({
+        periodType,
+        periodLabel: periodInfo.label,
+        buildingName: exportConfig.buildingName,
+        reports: periodReports,
+        expectedShifts,
+      });
+      const subject = `[Tổng hợp Checklist Bảo vệ] ${periodInfo.label} - ${exportConfig.buildingName}`;
+      const pdfBase64 = summarySheetRef.current
+        ? await exportElementToPdfBase64(summarySheetRef.current)
+        : undefined;
+      const res = await sendReportEmail({
+        toEmails: activeEmails,
+        subject,
+        bodyText,
+        pdfBase64,
+        pdfFilename: `TongHop_Checklist_${periodType}_${periodInfo.start}_${periodInfo.end}.pdf`,
+      });
+      if (res.sentCount > 0) {
+        setBannerMsg(`Đã gửi email báo cáo tới ${res.sentCount} người nhận.`);
+      } else if (res.skippedCount > 0) {
+        setBannerMsg('SMTP chưa cấu hình trên máy chủ. Email được ghi nhận ở trạng thái bỏ qua.');
+      } else {
+        setBannerMsg('Gửi email thất bại. Vui lòng kiểm tra cấu hình SMTP.');
+      }
+    } catch (err) {
+      setBannerMsg(err instanceof Error ? err.message : 'Không thể gửi email.');
+    } finally {
+      setSendingEmail(false);
+    }
+  };
 
   return (
     <div className="space-y-6 pb-20 lg:pb-10">
@@ -316,13 +348,15 @@ export function AdminDashboardView({
               <FileImage className="w-3.5 h-3.5" />
               Xuất ảnh PNG
             </button>
-            <a
-              href={forwardHref}
-              className="min-h-[38px] px-3.5 py-2 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap"
+            <button
+              type="button"
+              disabled={sendingEmail}
+              onClick={handleSendSummaryEmail}
+              className="min-h-[38px] px-3.5 py-2 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-60"
             >
               <Mail className="w-3.5 h-3.5" />
-              Gửi Email ({recipients.filter((r) => r.active).length})
-            </a>
+              {sendingEmail ? 'Đang gửi...' : `Gửi Email (${recipients.filter((r) => r.active).length})`}
+            </button>
           </div>
         </div>
 
@@ -502,7 +536,7 @@ export function AdminDashboardView({
             <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
               Khi bảo vệ ca ngày (trước 08:00) hoặc ca tối (trước 23:00) kiểm tra và nộp checklist, dữ liệu sẽ hiển thị tại đây.
             </p>
-            {isAdmin && reports.length === 0 && (
+            {!import.meta.env.PROD && isAdmin && reports.length === 0 && (
               <button
                 type="button"
                 disabled={seeding}

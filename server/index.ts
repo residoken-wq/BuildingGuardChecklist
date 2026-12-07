@@ -1,0 +1,66 @@
+import 'dotenv/config';
+import express from 'express';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { attachAuth, authCookieParser, createAuthRouter, getSessionSecret } from './auth';
+import { startScheduledJobs } from './cron';
+import { bootstrapAdmin, initDb } from './db';
+import { createApiRouter } from './routes/api';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const rootDir = path.resolve(__dirname, '..');
+const distDir = path.join(rootDir, 'dist');
+
+export function createApp() {
+  const app = express();
+  app.set('trust proxy', 1);
+  // /api/email/send-report carries a base64 PDF and has its own 10mb parser.
+  const jsonParser = express.json({ limit: '1mb' });
+  app.use((req, res, next) => (req.path === '/api/email/send-report' ? next() : jsonParser(req, res, next)));
+  app.use(authCookieParser);
+  app.use(attachAuth);
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true });
+  });
+
+  app.use('/api/auth', createAuthRouter());
+  app.use('/api', createApiRouter());
+
+  app.use((err: unknown, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (req.path.startsWith('/api/')) {
+      const msg = err instanceof Error ? err.message : 'Lỗi máy chủ nội bộ.';
+      res.status(400).json({ error: msg });
+      return;
+    }
+    next(err);
+  });
+
+  if (fs.existsSync(distDir)) {
+    app.use(express.static(distDir));
+    app.get('*', (req, res, next) => {
+      if (req.path.startsWith('/api/')) {
+        return next();
+      }
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  return app;
+}
+
+const port = Number(process.env.PORT || 3001);
+
+if (process.env.NODE_ENV !== 'test') {
+  if (process.env.NODE_ENV === 'production') {
+    getSessionSecret(); // fail fast on a missing/weak SESSION_SECRET
+  }
+  const db = initDb();
+  bootstrapAdmin(db);
+  startScheduledJobs();
+  const app = createApp();
+  app.listen(port, '0.0.0.0', () => {
+    console.log(`Server listening on http://0.0.0.0:${port}`);
+  });
+}

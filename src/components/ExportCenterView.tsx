@@ -13,7 +13,8 @@ import {
   listIncidentPhotos,
   logExportHistory,
   saveExportConfig,
-} from '../services/firestoreService';
+  sendReportEmail,
+} from '../services/api';
 import type {
   ExportConfig,
   ExportFormat,
@@ -24,9 +25,9 @@ import type {
   ShiftReport,
 } from '../types';
 import {
-  buildMailtoHref,
   buildPeriodSummaryText,
   exportByFormat,
+  exportElementToPdfBase64,
 } from '../utils/exporter';
 import {
   formatDateISO,
@@ -159,20 +160,48 @@ export function ExportCenterView({
     }
   };
 
-  const mailtoHref = useMemo(() => {
-    const text = buildPeriodSummaryText({
-      periodType,
-      periodLabel: periodInfo.label,
-      buildingName: draftConfig.buildingName,
-      reports: matchedReports,
-      expectedShifts,
-    });
-    return buildMailtoHref(
-      matchedRecipients,
-      `[Tổng hợp Checklist Bảo vệ] ${periodInfo.label} - ${draftConfig.buildingName}`,
-      text,
-    );
-  }, [matchedRecipients, periodType, periodInfo.label, draftConfig.buildingName, matchedReports, expectedShifts]);
+  const [sendingEmail, setSendingEmail] = useState(false);
+
+  const handleSendEmail = async () => {
+    const toEmails = matchedRecipients.map((r) => r.email);
+    if (toEmails.length === 0) {
+      setStatusMsg('Không có người nhận phù hợp để gửi email.');
+      return;
+    }
+    setSendingEmail(true);
+    setStatusMsg(null);
+    try {
+      const bodyText = buildPeriodSummaryText({
+        periodType,
+        periodLabel: periodInfo.label,
+        buildingName: draftConfig.buildingName,
+        reports: matchedReports,
+        expectedShifts,
+      });
+      const subject = `[Tổng hợp Checklist Bảo vệ] ${periodInfo.label} - ${draftConfig.buildingName}`;
+      const pdfBase64 = sheetRef.current
+        ? await exportElementToPdfBase64(sheetRef.current)
+        : undefined;
+      const res = await sendReportEmail({
+        toEmails,
+        subject,
+        bodyText,
+        pdfBase64,
+        pdfFilename: `TongHop_${periodType}_${periodInfo.start}_${periodInfo.end}.pdf`,
+      });
+      if (res.sentCount > 0) {
+        setStatusMsg(`Đã gửi email kèm PDF tới ${res.sentCount} người nhận.`);
+      } else if (res.skippedCount > 0) {
+        setStatusMsg('SMTP chưa cấu hình trên máy chủ. Không thể gửi email thật.');
+      } else {
+        setStatusMsg('Gửi email thất bại. Vui lòng kiểm tra nhật ký SMTP.');
+      }
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Không thể gửi email.');
+    } finally {
+      setSendingEmail(false);
+    }
+  };
 
   const handleSaveConfig = async () => {
     setSavingConfig(true);
@@ -306,13 +335,15 @@ export function ExportCenterView({
               {exporting ? 'Đang tạo tệp...' : 'Xuất báo cáo ngay'}
             </button>
 
-            <a
-              href={mailtoHref}
-              className="min-h-[44px] px-4 py-2.5 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg inline-flex items-center gap-2"
+            <button
+              type="button"
+              disabled={sendingEmail}
+              onClick={handleSendEmail}
+              className="min-h-[44px] px-4 py-2.5 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg inline-flex items-center gap-2 cursor-pointer disabled:opacity-60"
             >
               <Mail className="w-4 h-4" />
-              Mở Email chuyển tiếp ({matchedRecipients.length})
-            </a>
+              {sendingEmail ? 'Đang gửi email...' : `Gửi Email (${matchedRecipients.length})`}
+            </button>
 
             <button
               type="button"

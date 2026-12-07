@@ -1,8 +1,8 @@
 /**
- * Compresses an uploaded/captured image file into a compact JPEG data URL
- * strictly bounded below the 220,000-byte Firestore incidentPhoto limit.
+ * Compresses an uploaded/captured image file into a JPEG data URL
+ * suitable for multipart upload (maxDimension 1280px).
  */
-export async function compressIncidentImage(file: File, maxDimension = 840): Promise<string> {
+export async function compressIncidentImage(file: File, maxDimension = 1280): Promise<string> {
   const dataUrl = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result));
@@ -41,30 +41,11 @@ export async function compressIncidentImage(file: File, maxDimension = 840): Pro
   ctx.fillRect(0, 0, width, height);
   ctx.drawImage(img, 0, 0, width, height);
 
-  // Iteratively step down JPEG quality until guaranteed < 195,000 chars
-  let quality = 0.72;
+  let quality = 0.82;
   let result = canvas.toDataURL('image/jpeg', quality);
-  while (result.length > 195000 && quality > 0.25) {
+  while (result.length > 1_500_000 && quality > 0.35) {
     quality -= 0.1;
     result = canvas.toDataURL('image/jpeg', quality);
-  }
-
-  // If still large (very detailed image), downscale dimensions once more
-  if (result.length > 195000) {
-    const smaller = document.createElement('canvas');
-    smaller.width = Math.round(width * 0.7);
-    smaller.height = Math.round(height * 0.7);
-    const sCtx = smaller.getContext('2d');
-    if (sCtx) {
-      sCtx.fillStyle = '#FFFFFF';
-      sCtx.fillRect(0, 0, smaller.width, smaller.height);
-      sCtx.drawImage(canvas, 0, 0, smaller.width, smaller.height);
-      result = smaller.toDataURL('image/jpeg', 0.55);
-    }
-  }
-
-  if (result.length > 215000) {
-    throw new Error('Ảnh quá lớn sau khi nén. Vui lòng chụp lại với độ phân giải thấp hơn.');
   }
 
   return result;

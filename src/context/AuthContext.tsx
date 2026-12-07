@@ -1,32 +1,39 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
-import { BOOTSTRAPPED_ADMIN_EMAIL } from '../constants/checklist';
-import { auth, googleProvider } from '../firebase';
-import {
-  checkIsRegisteredAdmin,
-  ensureUserProfile,
-  fetchOwnRecipientRecord,
-  fetchOwnRosterRecord,
-} from '../services/firestoreService';
+import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import type { AssignedShift, ReportRecipient, UserProfile, UserRole } from '../types';
 
+export interface AuthUser {
+  uid: string;
+  email: string;
+  displayName: string;
+}
+
+interface AuthSessionResponse {
+  user: AuthUser;
+  role: UserRole;
+  profile: UserProfile;
+  recipientAccess: ReportRecipient | null;
+  assignedShift: AssignedShift;
+}
+
 interface AuthContextValue {
-  user: User | null;
+  user: AuthUser | null;
   authReady: boolean;
   role: UserRole;
   profile: UserProfile | null;
   recipientAccess: ReportRecipient | null;
   assignedShift: AssignedShift;
   authError: string | null;
-  signInWithGoogle: () => Promise<void>;
+  login: (email: string, password: string) => Promise<boolean>;
   logout: () => Promise<void>;
+  requestPasswordReset: (email: string) => Promise<string>;
+  setPasswordWithToken: (token: string, password: string) => Promise<{ ok: boolean; error?: string }>;
   refreshProfile: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [user, setUser] = useState<User | null>(null);
+  const [user, setUser] = useState<AuthUser | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [role, setRole] = useState<UserRole>('guard');
   const [profile, setProfile] = useState<UserProfile | null>(null);
@@ -34,87 +41,108 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [assignedShift, setAssignedShift] = useState<AssignedShift>('both');
   const [authError, setAuthError] = useState<string | null>(null);
 
-  const hydrateUserRole = async (firebaseUser: User) => {
-    const email = (firebaseUser.email || '').toLowerCase();
-    const isVerified = Boolean(firebaseUser.emailVerified);
-    let resolvedRole: UserRole = 'guard';
-    let foundRecipient: ReportRecipient | null = null;
-    let resolvedShift: AssignedShift = 'both';
-
-    if (isVerified && email === BOOTSTRAPPED_ADMIN_EMAIL) {
-      resolvedRole = 'admin';
-    } else if (isVerified) {
-      const isRegAdmin = await checkIsRegisteredAdmin(firebaseUser.uid);
-      if (isRegAdmin) {
-        resolvedRole = 'admin';
-      } else {
-        foundRecipient = await fetchOwnRecipientRecord(email);
-        if (foundRecipient) {
-          resolvedRole = 'recipient';
-        }
-      }
+  const applySession = useCallback((data: AuthSessionResponse | null) => {
+    if (!data) {
+      setUser(null);
+      setProfile(null);
+      setRole('guard');
+      setRecipientAccess(null);
+      setAssignedShift('both');
+      return;
     }
-
-    if (isVerified && email) {
-      const roster = await fetchOwnRosterRecord(email);
-      if (roster) {
-        resolvedShift = roster.assignedShift;
-      }
-      const userProfile = await ensureUserProfile(
-        firebaseUser.uid,
-        email,
-        roster?.fullName || firebaseUser.displayName || email.split('@')[0],
-        resolvedShift,
-      );
-      setProfile(userProfile);
-      setAssignedShift(roster?.assignedShift || userProfile.assignedShift || 'both');
-    }
-
-    setRole(resolvedRole);
-    setRecipientAccess(foundRecipient);
-  };
-
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (firebaseUser) => {
-      setAuthError(null);
-      setUser(firebaseUser);
-      if (firebaseUser) {
-        try {
-          await hydrateUserRole(firebaseUser);
-        } catch (err) {
-          console.error('Failed to hydrate user role:', err);
-          setAuthError('Không thể tải phân quyền tài khoản. Vui lòng thử lại.');
-        }
-      } else {
-        setRole('guard');
-        setProfile(null);
-        setRecipientAccess(null);
-        setAssignedShift('both');
-      }
-      setAuthReady(true);
-    });
-    return unsub;
+    setUser(data.user);
+    setRole(data.role);
+    setProfile(data.profile);
+    setRecipientAccess(data.recipientAccess);
+    setAssignedShift(data.assignedShift);
   }, []);
 
-  const signInWithGoogle = async () => {
+  const refreshProfile = useCallback(async () => {
+    try {
+      const res = await fetch('/api/auth/me', { credentials: 'include' });
+      if (!res.ok) {
+        applySession(null);
+        return;
+      }
+      const data = (await res.json()) as AuthSessionResponse;
+      applySession(data);
+    } catch {
+      applySession(null);
+    } finally {
+      setAuthReady(true);
+    }
+  }, [applySession]);
+
+  useEffect(() => {
+    refreshProfile();
+  }, [refreshProfile]);
+
+  const login = async (email: string, password: string): Promise<boolean> => {
     setAuthError(null);
     try {
-      await signInWithPopup(auth, googleProvider);
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Đăng nhập không thành công.';
-      if (!message.includes('popup-closed-by-user')) {
-        setAuthError('Không thể đăng nhập bằng Google. Vui lòng cho phép cửa sổ bật lên và thử lại.');
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ email, password }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setAuthError(data.error || 'Đăng nhập thất bại.');
+        return false;
       }
+      applySession(data as AuthSessionResponse);
+      return true;
+    } catch {
+      setAuthError('Không thể kết nối máy chủ. Vui lòng thử lại.');
+      return false;
     }
   };
 
   const logout = async () => {
-    await signOut(auth);
+    try {
+      await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
+    } finally {
+      applySession(null);
+      setAuthError(null);
+    }
   };
 
-  const refreshProfile = async () => {
-    if (auth.currentUser) {
-      await hydrateUserRole(auth.currentUser);
+  const requestPasswordReset = async (email: string): Promise<string> => {
+    const res = await fetch('/api/auth/forgot', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ email }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Không thể gửi yêu cầu đặt lại mật khẩu.');
+    }
+    return data.message || 'Nếu email tồn tại, hướng dẫn đặt lại mật khẩu đã được gửi.';
+  };
+
+  const setPasswordWithToken = async (
+    token: string,
+    password: string,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const res = await fetch('/api/auth/set-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ token, password }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        return { ok: false, error: data.error || 'Không thể đặt mật khẩu.' };
+      }
+      if (data.session) {
+        applySession(data.session as AuthSessionResponse);
+      }
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Lỗi kết nối máy chủ.' };
     }
   };
 
@@ -128,8 +156,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         recipientAccess,
         assignedShift,
         authError,
-        signInWithGoogle,
+        login,
         logout,
+        requestPasswordReset,
+        setPasswordWithToken,
         refreshProfile,
       }}
     >

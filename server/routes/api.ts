@@ -1,0 +1,1053 @@
+import express from 'express';
+import crypto from 'crypto';
+import fs from 'fs';
+import multer from 'multer';
+import path from 'path';
+import { createPasswordToken, getDb, getUploadsDir } from '../db';
+import { getAppUrl, mapRecipientRow, requireAuth, requireRole, type AuthContextPayload } from '../auth';
+import { isSmtpConfigured, sendEmail, sendInstantIssueAlert, sendInviteEmail, wrapEmailHtml } from '../mail';
+import { evaluateOnTime, SHIFT_DEFINITIONS } from '../../src/constants/checklist';
+import type {
+  AssignedShift,
+  ChecklistItemRecord,
+  ExportConfig,
+  ExportFormat,
+  ExportHistoryRecord,
+  ExportMode,
+  IncidentPhoto,
+  PeriodType,
+  RecipientFrequency,
+  RecipientScope,
+  ShiftReport,
+  ShiftType,
+  UserRole,
+} from '../../src/types';
+
+interface DbShiftReportRow {
+  report_id: string;
+  date: string;
+  shift_type: ShiftType;
+  shift_label: string;
+  guard_uid: string;
+  guard_name: string;
+  guard_email: string;
+  status: 'in_progress' | 'submitted';
+  items: string;
+  completed_count: number;
+  ok_count: number;
+  issue_count: number;
+  on_time: number;
+  submitted_at: string;
+  incident_resolved: number;
+  admin_note: string;
+  created_at: string;
+  updated_at: string;
+}
+
+function mapReportRow(row: DbShiftReportRow): ShiftReport {
+  let parsedItems: ChecklistItemRecord[] = [];
+  try {
+    parsedItems = JSON.parse(row.items) as ChecklistItemRecord[];
+  } catch {
+    parsedItems = [];
+  }
+  return {
+    reportId: row.report_id,
+    date: row.date,
+    shiftType: row.shift_type,
+    shiftLabel: row.shift_label,
+    guardUid: row.guard_uid,
+    guardName: row.guard_name,
+    guardEmail: row.guard_email,
+    status: row.status,
+    items: parsedItems,
+    completedCount: row.completed_count,
+    okCount: row.ok_count,
+    issueCount: row.issue_count,
+    onTime: Boolean(row.on_time),
+    submittedAt: row.submitted_at,
+    incidentResolved: Boolean(row.incident_resolved),
+    adminNote: row.admin_note,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function summarizeItemsServer(items: ChecklistItemRecord[]) {
+  const completedCount = items.filter((i) => i.status !== 'pending').length;
+  const okCount = items.filter((i) => i.status === 'ok').length;
+  const issueCount = items.filter((i) => i.status === 'issue').length;
+  return { completedCount, okCount, issueCount };
+}
+
+function sanitizeItems(rawItems: unknown): ChecklistItemRecord[] | null {
+  if (!Array.isArray(rawItems) || rawItems.length !== 8) return null;
+  return rawItems.map((item, idx) => {
+    const obj = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+    const status = obj.status === 'ok' || obj.status === 'issue' ? obj.status : 'pending';
+    return {
+      itemIndex: typeof obj.itemIndex === 'number' ? obj.itemIndex : idx + 1,
+      status,
+      completedAt: typeof obj.completedAt === 'string' ? obj.completedAt.slice(0, 64) : '',
+      note: typeof obj.note === 'string' ? obj.note.slice(0, 1000) : '',
+      photoCount: typeof obj.photoCount === 'number' && obj.photoCount >= 0 ? obj.photoCount : 0,
+    };
+  });
+}
+
+function canAccessReport(authUser: AuthContextPayload, report: DbShiftReportRow): boolean {
+  if (authUser.role === 'admin') return true;
+  if (authUser.role === 'guard') return report.guard_uid === authUser.user.uid;
+  if (authUser.role === 'recipient') {
+    if (authUser.recipientAccess?.scope === 'issues_only') {
+      return report.issue_count > 0;
+    }
+    return true;
+  }
+  return false;
+}
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    if (!file.mimetype.startsWith('image/')) {
+      cb(new Error('Chỉ chấp nhận tệp hình ảnh (image/*).'));
+      return;
+    }
+    cb(null, true);
+  },
+});
+
+export function createApiRouter() {
+  const router = express.Router();
+
+  // ---------------- Reports ----------------
+
+  router.get('/reports', requireAuth, (req, res) => {
+    const authUser = req.authUser!;
+    const from = typeof req.query.from === 'string' ? req.query.from.trim() : '';
+    const to = typeof req.query.to === 'string' ? req.query.to.trim() : '';
+
+    const conditions: string[] = [];
+    const params: unknown[] = [];
+
+    if (/^\d{4}-\d{2}-\d{2}$/.test(from)) {
+      conditions.push('date >= ?');
+      params.push(from);
+    }
+    if (/^\d{4}-\d{2}-\d{2}$/.test(to)) {
+      conditions.push('date <= ?');
+      params.push(to);
+    }
+
+    if (authUser.role === 'guard') {
+      conditions.push('guard_uid = ?');
+      params.push(authUser.user.uid);
+    } else if (authUser.role === 'recipient' && authUser.recipientAccess?.scope === 'issues_only') {
+      conditions.push('issue_count > 0');
+    }
+
+    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const db = getDb();
+    const rows = db
+      .prepare(`SELECT * FROM shift_reports ${whereClause} ORDER BY date DESC, updated_at DESC`)
+      .all(...params) as DbShiftReportRow[];
+
+    res.json(rows.map(mapReportRow));
+  });
+
+  router.put('/reports/:id/draft', requireAuth, (req, res) => {
+    const authUser = req.authUser!;
+    if (authUser.role === 'recipient') {
+      res.status(403).json({ error: 'Người nhận báo cáo chỉ có quyền xem.' });
+      return;
+    }
+
+    const reportId = req.params.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+    const date = typeof req.body?.date === 'string' ? req.body.date.trim() : '';
+    const shiftType: ShiftType = req.body?.shiftType === 'evening' ? 'evening' : 'morning';
+    const items = sanitizeItems(req.body?.items);
+
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !items) {
+      res.status(400).json({ error: 'Dữ liệu báo cáo không hợp lệ.' });
+      return;
+    }
+
+    const db = getDb();
+    const existing = db
+      .prepare('SELECT * FROM shift_reports WHERE report_id = ?')
+      .get(reportId) as DbShiftReportRow | undefined;
+
+    if (existing) {
+      if (authUser.role !== 'admin' && existing.guard_uid !== authUser.user.uid) {
+        res.status(403).json({ error: 'Bạn không có quyền sửa báo cáo của người khác.' });
+        return;
+      }
+      if (authUser.role !== 'admin' && existing.status === 'submitted') {
+        res.status(403).json({ error: 'Báo cáo đã nộp, không thể chỉnh sửa.' });
+        return;
+      }
+    }
+
+    const summary = summarizeItemsServer(items);
+    const shiftLabel = SHIFT_DEFINITIONS[shiftType].shortLabel;
+    const now = new Date().toISOString();
+
+    if (existing) {
+      db.prepare(
+        `UPDATE shift_reports
+         SET items = ?, completed_count = ?, ok_count = ?, issue_count = ?, updated_at = ?
+         WHERE report_id = ?`,
+      ).run(
+        JSON.stringify(items),
+        summary.completedCount,
+        summary.okCount,
+        summary.issueCount,
+        now,
+        reportId,
+      );
+    } else {
+      db.prepare(
+        `INSERT INTO shift_reports (
+          report_id, date, shift_type, shift_label, guard_uid, guard_name, guard_email,
+          status, items, completed_count, ok_count, issue_count, on_time, submitted_at,
+          incident_resolved, admin_note, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'in_progress', ?, ?, ?, ?, 1, '', 0, '', ?, ?)`,
+      ).run(
+        reportId,
+        date,
+        shiftType,
+        shiftLabel,
+        authUser.user.uid,
+        authUser.user.displayName,
+        authUser.user.email,
+        JSON.stringify(items),
+        summary.completedCount,
+        summary.okCount,
+        summary.issueCount,
+        now,
+        now,
+      );
+    }
+
+    const updated = db
+      .prepare('SELECT * FROM shift_reports WHERE report_id = ?')
+      .get(reportId) as DbShiftReportRow;
+    // No instant alert on draft saves (they happen on every item change); alerts go out on submit.
+    res.json(mapReportRow(updated));
+  });
+
+  router.post('/reports/:id/submit', requireAuth, (req, res) => {
+    const authUser = req.authUser!;
+    if (authUser.role === 'recipient') {
+      res.status(403).json({ error: 'Người nhận báo cáo không thể nộp báo cáo.' });
+      return;
+    }
+
+    const reportId = req.params.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+    const date = typeof req.body?.date === 'string' ? req.body.date.trim() : '';
+    const shiftType: ShiftType = req.body?.shiftType === 'evening' ? 'evening' : 'morning';
+    const items = sanitizeItems(req.body?.items);
+
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !items) {
+      res.status(400).json({ error: 'Dữ liệu báo cáo không hợp lệ.' });
+      return;
+    }
+
+    const db = getDb();
+    const existing = db
+      .prepare('SELECT * FROM shift_reports WHERE report_id = ?')
+      .get(reportId) as DbShiftReportRow | undefined;
+
+    if (existing) {
+      if (authUser.role !== 'admin' && existing.guard_uid !== authUser.user.uid) {
+        res.status(403).json({ error: 'Bạn không có quyền nộp báo cáo của người khác.' });
+        return;
+      }
+      if (authUser.role !== 'admin' && existing.status === 'submitted') {
+        res.status(403).json({ error: 'Báo cáo này đã được nộp trước đó.' });
+        return;
+      }
+    }
+
+    const nowDate = new Date();
+    const now = nowDate.toISOString();
+    const onTime = evaluateOnTime(shiftType, date, nowDate);
+    const summary = summarizeItemsServer(items);
+    const shiftLabel = SHIFT_DEFINITIONS[shiftType].shortLabel;
+
+    if (existing) {
+      db.prepare(
+        `UPDATE shift_reports
+         SET status = 'submitted', items = ?, completed_count = ?, ok_count = ?, issue_count = ?,
+             on_time = ?, submitted_at = ?, updated_at = ?
+         WHERE report_id = ?`,
+      ).run(
+        JSON.stringify(items),
+        summary.completedCount,
+        summary.okCount,
+        summary.issueCount,
+        onTime ? 1 : 0,
+        now,
+        now,
+        reportId,
+      );
+    } else {
+      db.prepare(
+        `INSERT INTO shift_reports (
+          report_id, date, shift_type, shift_label, guard_uid, guard_name, guard_email,
+          status, items, completed_count, ok_count, issue_count, on_time, submitted_at,
+          incident_resolved, admin_note, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'submitted', ?, ?, ?, ?, ?, ?, 0, '', ?, ?)`,
+      ).run(
+        reportId,
+        date,
+        shiftType,
+        shiftLabel,
+        authUser.user.uid,
+        authUser.user.displayName,
+        authUser.user.email,
+        JSON.stringify(items),
+        summary.completedCount,
+        summary.okCount,
+        summary.issueCount,
+        onTime ? 1 : 0,
+        now,
+        now,
+        now,
+      );
+    }
+
+    const updated = db
+      .prepare('SELECT * FROM shift_reports WHERE report_id = ?')
+      .get(reportId) as DbShiftReportRow;
+    if (updated.issue_count > 0) {
+      sendInstantIssueAlert(updated, getAppUrl(req)).catch((err) => {
+        console.error('[mail] Instant issue alert error:', err);
+      });
+    }
+    res.json(mapReportRow(updated));
+  });
+
+  router.patch('/reports/:id/followup', requireRole('admin'), (req, res) => {
+    const reportId = req.params.id;
+    const incidentResolved = Boolean(req.body?.incidentResolved);
+    const adminNote = typeof req.body?.adminNote === 'string' ? req.body.adminNote.slice(0, 2000) : '';
+    const status =
+      req.body?.status === 'in_progress' || req.body?.status === 'submitted'
+        ? req.body.status
+        : null;
+    const now = new Date().toISOString();
+
+    const db = getDb();
+    const info = status
+      ? db
+          .prepare(
+            'UPDATE shift_reports SET incident_resolved = ?, admin_note = ?, status = ?, updated_at = ? WHERE report_id = ?',
+          )
+          .run(incidentResolved ? 1 : 0, adminNote, status, now, reportId)
+      : db
+          .prepare(
+            'UPDATE shift_reports SET incident_resolved = ?, admin_note = ?, updated_at = ? WHERE report_id = ?',
+          )
+          .run(incidentResolved ? 1 : 0, adminNote, now, reportId);
+
+    if (info.changes === 0) {
+      res.status(404).json({ error: 'Không tìm thấy báo cáo.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  router.delete('/reports/:id', requireRole('admin'), (req, res) => {
+    const reportId = req.params.id;
+    const db = getDb();
+    const photos = db
+      .prepare('SELECT file_path FROM incident_photos WHERE report_id = ?')
+      .all(reportId) as { file_path: string }[];
+
+    const info = db.prepare('DELETE FROM shift_reports WHERE report_id = ?').run(reportId);
+    if (info.changes === 0) {
+      res.status(404).json({ error: 'Không tìm thấy báo cáo.' });
+      return;
+    }
+
+    const uploadsDir = getUploadsDir();
+    for (const p of photos) {
+      const full = path.join(uploadsDir, path.basename(p.file_path));
+      if (fs.existsSync(full)) {
+        fs.unlinkSync(full);
+      }
+    }
+
+    res.json({ ok: true });
+  });
+
+  // ---------------- Incident Photos ----------------
+
+  router.get('/reports/:id/photos', requireAuth, (req, res) => {
+    const reportId = req.params.id;
+    const db = getDb();
+    const report = db
+      .prepare('SELECT * FROM shift_reports WHERE report_id = ?')
+      .get(reportId) as DbShiftReportRow | undefined;
+
+    if (!report) {
+      res.status(404).json({ error: 'Không tìm thấy báo cáo.' });
+      return;
+    }
+    if (!canAccessReport(req.authUser!, report)) {
+      res.status(403).json({ error: 'Bạn không có quyền xem ảnh của báo cáo này.' });
+      return;
+    }
+
+    const rows = db
+      .prepare('SELECT * FROM incident_photos WHERE report_id = ? ORDER BY created_at ASC')
+      .all(reportId) as {
+      id: string;
+      report_id: string;
+      item_index: number;
+      caption: string;
+      file_path: string;
+      captured_at: string;
+      uploaded_by: string;
+      created_at: string;
+    }[];
+
+    const result: IncidentPhoto[] = rows.map((r) => ({
+      photoId: r.id,
+      reportId: r.report_id,
+      itemIndex: r.item_index,
+      caption: r.caption,
+      dataUrl: `/api/photos/${r.id}`,
+      capturedAt: r.captured_at,
+      uploadedBy: r.uploaded_by,
+      createdAt: r.created_at,
+    }));
+
+    res.json(result);
+  });
+
+  router.post('/reports/:id/photos', requireAuth, upload.single('photo'), (req, res) => {
+    const reportId = req.params.id;
+    const authUser = req.authUser!;
+    const db = getDb();
+    const report = db
+      .prepare('SELECT * FROM shift_reports WHERE report_id = ?')
+      .get(reportId) as DbShiftReportRow | undefined;
+
+    if (!report) {
+      res.status(404).json({ error: 'Vui lòng lưu nháp báo cáo trước khi tải ảnh.' });
+      return;
+    }
+
+    const canEdit =
+      authUser.role === 'admin' ||
+      (report.guard_uid === authUser.user.uid && report.status === 'in_progress');
+    if (!canEdit) {
+      res.status(403).json({ error: 'Bạn không có quyền tải ảnh lên báo cáo này.' });
+      return;
+    }
+
+    if (!req.file) {
+      res.status(400).json({ error: 'Thiếu tệp hình ảnh.' });
+      return;
+    }
+
+    const itemIndex = Number(req.body?.itemIndex);
+    if (!Number.isInteger(itemIndex) || itemIndex < 1 || itemIndex > 8) {
+      res.status(400).json({ error: 'itemIndex không hợp lệ.' });
+      return;
+    }
+
+    const caption = typeof req.body?.caption === 'string' ? req.body.caption.slice(0, 500) : '';
+    const photoId = crypto.randomUUID();
+    const ext =
+      req.file.mimetype === 'image/png'
+        ? '.png'
+        : req.file.mimetype === 'image/webp'
+          ? '.webp'
+          : '.jpg';
+    const filename = `${photoId}${ext}`;
+    const uploadsDir = getUploadsDir();
+    fs.writeFileSync(path.join(uploadsDir, filename), req.file.buffer);
+
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO incident_photos (id, report_id, item_index, caption, file_path, captured_at, uploaded_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(photoId, reportId, itemIndex, caption, filename, now, authUser.user.uid, now);
+
+    const created: IncidentPhoto = {
+      photoId,
+      reportId,
+      itemIndex,
+      caption,
+      dataUrl: `/api/photos/${photoId}`,
+      capturedAt: now,
+      uploadedBy: authUser.user.uid,
+      createdAt: now,
+    };
+
+    res.status(201).json(created);
+  });
+
+  router.delete('/reports/:id/photos/:photoId', requireAuth, (req, res) => {
+    const { id: reportId, photoId } = req.params;
+    const authUser = req.authUser!;
+    const db = getDb();
+
+    const report = db
+      .prepare('SELECT * FROM shift_reports WHERE report_id = ?')
+      .get(reportId) as DbShiftReportRow | undefined;
+    if (!report) {
+      res.status(404).json({ error: 'Không tìm thấy báo cáo.' });
+      return;
+    }
+
+    const canEdit =
+      authUser.role === 'admin' ||
+      (report.guard_uid === authUser.user.uid && report.status === 'in_progress');
+    if (!canEdit) {
+      res.status(403).json({ error: 'Bạn không có quyền xóa ảnh của báo cáo này.' });
+      return;
+    }
+
+    const photo = db
+      .prepare('SELECT file_path FROM incident_photos WHERE id = ? AND report_id = ?')
+      .get(photoId, reportId) as { file_path: string } | undefined;
+    if (!photo) {
+      res.status(404).json({ error: 'Không tìm thấy ảnh.' });
+      return;
+    }
+
+    db.prepare('DELETE FROM incident_photos WHERE id = ?').run(photoId);
+    const full = path.join(getUploadsDir(), path.basename(photo.file_path));
+    if (fs.existsSync(full)) {
+      fs.unlinkSync(full);
+    }
+
+    res.json({ ok: true });
+  });
+
+  router.get('/photos/:photoId', requireAuth, (req, res) => {
+    const { photoId } = req.params;
+    const db = getDb();
+    const row = db
+      .prepare(
+        `SELECT p.file_path, r.* FROM incident_photos p
+         JOIN shift_reports r ON r.report_id = p.report_id
+         WHERE p.id = ?`,
+      )
+      .get(photoId) as ({ file_path: string } & DbShiftReportRow) | undefined;
+
+    if (!row) {
+      res.status(404).json({ error: 'Không tìm thấy ảnh.' });
+      return;
+    }
+    if (!canAccessReport(req.authUser!, row)) {
+      res.status(403).json({ error: 'Bạn không có quyền xem ảnh này.' });
+      return;
+    }
+
+    const fullPath = path.join(getUploadsDir(), path.basename(row.file_path));
+    if (!fs.existsSync(fullPath)) {
+      res.status(404).json({ error: 'Tệp ảnh không tồn tại trên đĩa.' });
+      return;
+    }
+    res.sendFile(fullPath);
+  });
+
+  // ---------------- Users / Guard Roster ----------------
+
+  router.patch('/users/me/shift', requireAuth, (req, res) => {
+    const authUser = req.authUser!;
+    const assignedShift: AssignedShift =
+      req.body?.assignedShift === 'morning' || req.body?.assignedShift === 'evening'
+        ? req.body.assignedShift
+        : 'both';
+    const displayName =
+      typeof req.body?.displayName === 'string' && req.body.displayName.trim()
+        ? req.body.displayName.trim().slice(0, 100)
+        : authUser.user.displayName;
+    const now = new Date().toISOString();
+
+    getDb()
+      .prepare('UPDATE users SET display_name = ?, assigned_shift = ?, updated_at = ? WHERE id = ?')
+      .run(displayName, assignedShift, now, authUser.user.uid);
+
+    res.json({ ok: true });
+  });
+
+  router.get('/users', requireRole('admin'), (_req, res) => {
+    const rows = getDb()
+      .prepare(
+        `SELECT id, email, display_name, role, assigned_shift, phone, active, created_at, updated_at
+         FROM users ORDER BY display_name ASC, email ASC`,
+      )
+      .all() as {
+      id: string;
+      email: string;
+      display_name: string;
+      role: UserRole;
+      assigned_shift: AssignedShift;
+      phone: string;
+      active: number;
+      created_at: string;
+      updated_at: string;
+    }[];
+
+    res.json(
+      rows.map((r) => ({
+        rosterId: r.id,
+        id: r.id,
+        email: r.email,
+        fullName: r.display_name || r.email,
+        displayName: r.display_name || r.email,
+        role: r.role,
+        assignedShift: r.assigned_shift,
+        phone: r.phone,
+        active: Boolean(r.active),
+        createdAt: r.created_at,
+        updatedAt: r.updated_at,
+      })),
+    );
+  });
+
+  router.post('/users', requireRole('admin'), (req, res) => {
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const fullName =
+      typeof req.body?.fullName === 'string'
+        ? req.body.fullName.trim().slice(0, 100)
+        : typeof req.body?.displayName === 'string'
+          ? req.body.displayName.trim().slice(0, 100)
+          : '';
+    const role: UserRole =
+      req.body?.role === 'admin' || req.body?.role === 'recipient' ? req.body.role : 'guard';
+    const assignedShift: AssignedShift =
+      req.body?.assignedShift === 'morning' || req.body?.assignedShift === 'evening'
+        ? req.body.assignedShift
+        : 'both';
+    const phone = typeof req.body?.phone === 'string' ? req.body.phone.trim().slice(0, 30) : '';
+    const active = req.body?.active !== false;
+
+    if (!email || !email.includes('@')) {
+      res.status(400).json({ error: 'Email không hợp lệ.' });
+      return;
+    }
+
+    const db = getDb();
+    const now = new Date().toISOString();
+    const existing = db
+      .prepare('SELECT id, password_hash FROM users WHERE lower(email) = ?')
+      .get(email) as { id: string; password_hash: string | null } | undefined;
+
+    let userId = existing?.id || crypto.randomUUID();
+    let inviteLink: string | null = null;
+
+    if (existing) {
+      db.prepare(
+        `UPDATE users SET display_name = ?, role = ?, assigned_shift = ?, phone = ?, active = ?, updated_at = ?
+         WHERE id = ?`,
+      ).run(fullName || email, role, assignedShift, phone, active ? 1 : 0, now, userId);
+    } else {
+      db.prepare(
+        `INSERT INTO users (id, email, password_hash, display_name, role, assigned_shift, phone, active, created_at, updated_at)
+         VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(userId, email, fullName || email, role, assignedShift, phone, active ? 1 : 0, now, now);
+
+      const rawToken = createPasswordToken(db, userId, 'invite');
+      inviteLink = `${getAppUrl(req)}/set-password?token=${rawToken}`;
+      if (!isSmtpConfigured()) console.log(`[users] Invite link for ${email}: ${inviteLink}`);
+      sendInviteEmail(email, fullName || email, inviteLink).catch((err) => {
+        console.error('[users] Invite email error:', err);
+      });
+    }
+
+    res.status(existing ? 200 : 201).json({
+      rosterId: userId,
+      id: userId,
+      email,
+      fullName: fullName || email,
+      role,
+      assignedShift,
+      phone,
+      active,
+      inviteLink,
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  router.delete('/users/:id', requireRole('admin'), (req, res) => {
+    const targetId = req.params.id;
+    if (targetId === req.authUser!.user.uid) {
+      res.status(400).json({ error: 'Không thể tự xóa tài khoản đang đăng nhập.' });
+      return;
+    }
+    getDb().prepare('DELETE FROM users WHERE id = ?').run(targetId);
+    res.json({ ok: true });
+  });
+
+  // ---------------- Recipients ----------------
+
+  router.get('/recipients', requireRole('admin'), (_req, res) => {
+    const rows = getDb()
+      .prepare('SELECT * FROM report_recipients ORDER BY full_name ASC, email ASC')
+      .all() as Parameters<typeof mapRecipientRow>[0][];
+    res.json(rows.map(mapRecipientRow));
+  });
+
+  router.post('/recipients', requireRole('admin'), (req, res) => {
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const fullName =
+      typeof req.body?.fullName === 'string' ? req.body.fullName.trim().slice(0, 100) : '';
+    const department =
+      typeof req.body?.department === 'string' ? req.body.department.trim().slice(0, 100) : '';
+    const scope: RecipientScope = req.body?.scope === 'issues_only' ? 'issues_only' : 'all';
+    const frequency: RecipientFrequency =
+      req.body?.frequency === 'weekly' ||
+      req.body?.frequency === 'monthly' ||
+      req.body?.frequency === 'instant_issue'
+        ? req.body.frequency
+        : 'daily';
+    const preferredFormat: ExportFormat =
+      req.body?.preferredFormat === 'image' || req.body?.preferredFormat === 'both'
+        ? req.body.preferredFormat
+        : 'pdf';
+    const active = req.body?.active !== false;
+
+    if (!email || !email.includes('@')) {
+      res.status(400).json({ error: 'Email không hợp lệ.' });
+      return;
+    }
+
+    const db = getDb();
+    const now = new Date().toISOString();
+    const existing = db
+      .prepare('SELECT recipient_id FROM report_recipients WHERE lower(email) = ?')
+      .get(email) as { recipient_id: string } | undefined;
+
+    const recipientId = existing?.recipient_id || crypto.randomUUID();
+    if (existing) {
+      db.prepare(
+        `UPDATE report_recipients
+         SET full_name = ?, department = ?, scope = ?, frequency = ?, preferred_format = ?, active = ?, updated_at = ?
+         WHERE recipient_id = ?`,
+      ).run(
+        fullName || email,
+        department,
+        scope,
+        frequency,
+        preferredFormat,
+        active ? 1 : 0,
+        now,
+        recipientId,
+      );
+    } else {
+      db.prepare(
+        `INSERT INTO report_recipients (
+          recipient_id, email, full_name, department, scope, frequency, preferred_format, active, added_by, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        recipientId,
+        email,
+        fullName || email,
+        department,
+        scope,
+        frequency,
+        preferredFormat,
+        active ? 1 : 0,
+        req.authUser!.user.uid,
+        now,
+        now,
+      );
+    }
+
+    // Ensure a matching user account exists so the recipient can log in if needed
+    const existingUser = db
+      .prepare('SELECT id FROM users WHERE lower(email) = ?')
+      .get(email) as { id: string } | undefined;
+    if (!existingUser) {
+      const userId = crypto.randomUUID();
+      db.prepare(
+        `INSERT INTO users (id, email, password_hash, display_name, role, assigned_shift, phone, active, created_at, updated_at)
+         VALUES (?, ?, NULL, ?, 'recipient', 'both', '', ?, ?, ?)`,
+      ).run(userId, email, fullName || email, active ? 1 : 0, now, now);
+      const rawToken = createPasswordToken(db, userId, 'invite');
+      const link = `${getAppUrl(req)}/set-password?token=${rawToken}`;
+      if (!isSmtpConfigured()) console.log(`[recipients] Invite link for ${email}: ${link}`);
+      sendInviteEmail(email, fullName || email, link).catch((err) => {
+        console.error('[recipients] Invite email error:', err);
+      });
+    }
+
+    const row = db
+      .prepare('SELECT * FROM report_recipients WHERE recipient_id = ?')
+      .get(recipientId) as Parameters<typeof mapRecipientRow>[0];
+    res.json(mapRecipientRow(row));
+  });
+
+  router.delete('/recipients/:id', requireRole('admin'), (req, res) => {
+    getDb().prepare('DELETE FROM report_recipients WHERE recipient_id = ?').run(req.params.id);
+    res.json({ ok: true });
+  });
+
+  // ---------------- Export Config & History ----------------
+
+  router.get('/export-config', requireAuth, (_req, res) => {
+    const row = getDb().prepare('SELECT * FROM export_config WHERE id = 1').get() as {
+      auto_export_on_submit: number;
+      default_format: ExportFormat;
+      daily_summary_enabled: number;
+      daily_summary_time: string;
+      weekly_summary_enabled: number;
+      weekly_summary_day: string;
+      monthly_summary_enabled: number;
+      building_name: string;
+      updated_by: string;
+      updated_at: string;
+    };
+
+    const config: ExportConfig = {
+      autoExportOnSubmit: Boolean(row.auto_export_on_submit),
+      defaultFormat: row.default_format,
+      dailySummaryEnabled: Boolean(row.daily_summary_enabled),
+      dailySummaryTime: row.daily_summary_time,
+      weeklySummaryEnabled: Boolean(row.weekly_summary_enabled),
+      weeklySummaryDay: row.weekly_summary_day,
+      monthlySummaryEnabled: Boolean(row.monthly_summary_enabled),
+      buildingName: row.building_name,
+      updatedBy: row.updated_by,
+      updatedAt: row.updated_at,
+    };
+    res.json(config);
+  });
+
+  router.put('/export-config', requireRole('admin'), (req, res) => {
+    const b = req.body || {};
+    const defaultFormat: ExportFormat =
+      b.defaultFormat === 'image' || b.defaultFormat === 'both' ? b.defaultFormat : 'pdf';
+    const now = new Date().toISOString();
+    const updatedBy = req.authUser!.user.email;
+
+    getDb()
+      .prepare(
+        `UPDATE export_config SET
+          auto_export_on_submit = ?,
+          default_format = ?,
+          daily_summary_enabled = ?,
+          daily_summary_time = ?,
+          weekly_summary_enabled = ?,
+          weekly_summary_day = ?,
+          monthly_summary_enabled = ?,
+          building_name = ?,
+          updated_by = ?,
+          updated_at = ?
+        WHERE id = 1`,
+      )
+      .run(
+        b.autoExportOnSubmit ? 1 : 0,
+        defaultFormat,
+        b.dailySummaryEnabled !== false ? 1 : 0,
+        typeof b.dailySummaryTime === 'string' ? b.dailySummaryTime.slice(0, 10) : '23:15',
+        b.weeklySummaryEnabled !== false ? 1 : 0,
+        typeof b.weeklySummaryDay === 'string' ? b.weeklySummaryDay.slice(0, 30) : 'Chủ nhật',
+        b.monthlySummaryEnabled !== false ? 1 : 0,
+        typeof b.buildingName === 'string'
+          ? b.buildingName.slice(0, 120)
+          : 'Tòa nhà Văn phòng & Đào tạo',
+        updatedBy,
+        now,
+      );
+
+    res.json({
+      autoExportOnSubmit: Boolean(b.autoExportOnSubmit),
+      defaultFormat,
+      dailySummaryEnabled: b.dailySummaryEnabled !== false,
+      dailySummaryTime: typeof b.dailySummaryTime === 'string' ? b.dailySummaryTime : '23:15',
+      weeklySummaryEnabled: b.weeklySummaryEnabled !== false,
+      weeklySummaryDay: typeof b.weeklySummaryDay === 'string' ? b.weeklySummaryDay : 'Chủ nhật',
+      monthlySummaryEnabled: b.monthlySummaryEnabled !== false,
+      buildingName:
+        typeof b.buildingName === 'string' ? b.buildingName : 'Tòa nhà Văn phòng & Đào tạo',
+      updatedBy,
+      updatedAt: now,
+    } satisfies ExportConfig);
+  });
+
+  router.get('/export-history', requireRole('admin', 'recipient'), (_req, res) => {
+    const rows = getDb()
+      .prepare('SELECT * FROM export_history ORDER BY created_at DESC LIMIT 100')
+      .all() as {
+      export_id: string;
+      period_type: 'single' | PeriodType;
+      period_label: string;
+      format: ExportFormat;
+      mode: ExportMode;
+      report_count: number;
+      recipient_count: number;
+      exported_by_uid: string;
+      exported_by_name: string;
+      created_at: string;
+    }[];
+
+    const result: ExportHistoryRecord[] = rows.map((r) => ({
+      exportId: r.export_id,
+      periodType: r.period_type,
+      periodLabel: r.period_label,
+      format: r.format,
+      mode: r.mode,
+      reportCount: r.report_count,
+      recipientCount: r.recipient_count,
+      exportedByUid: r.exported_by_uid,
+      exportedByName: r.exported_by_name,
+      createdAt: r.created_at,
+    }));
+    res.json(result);
+  });
+
+  router.post('/export-history', requireRole('admin', 'recipient'), (req, res) => {
+    const b = req.body || {};
+    const exportId = crypto.randomUUID();
+    const now = new Date().toISOString();
+    const authUser = req.authUser!;
+
+    const periodType = b.periodType === 'single' || b.periodType === 'daily' || b.periodType === 'weekly' || b.periodType === 'monthly'
+      ? b.periodType
+      : 'daily';
+    const periodLabel = typeof b.periodLabel === 'string' ? b.periodLabel.slice(0, 120) : '';
+    const format: ExportFormat =
+      b.format === 'image' || b.format === 'both' ? b.format : 'pdf';
+    const mode: ExportMode = b.mode === 'auto' ? 'auto' : 'manual';
+    const reportCount = Number(b.reportCount) || 0;
+    const recipientCount = Number(b.recipientCount) || 0;
+
+    getDb()
+      .prepare(
+        `INSERT INTO export_history (
+          export_id, period_type, period_label, format, mode, report_count, recipient_count,
+          exported_by_uid, exported_by_name, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        exportId,
+        periodType,
+        periodLabel,
+        format,
+        mode,
+        reportCount,
+        recipientCount,
+        authUser.user.uid,
+        authUser.user.displayName,
+        now,
+      );
+
+    res.status(201).json({
+      exportId,
+      periodType,
+      periodLabel,
+      format,
+      mode,
+      reportCount,
+      recipientCount,
+      exportedByUid: authUser.user.uid,
+      exportedByName: authUser.user.displayName,
+      createdAt: now,
+    } satisfies ExportHistoryRecord);
+  });
+
+  // ---------------- Email (SMTP) ----------------
+
+  router.post(
+    '/email/send-report',
+    requireRole('admin', 'recipient'),
+    express.json({ limit: '10mb' }),
+    async (req, res) => {
+      const subject =
+        typeof req.body?.subject === 'string' && req.body.subject.trim()
+          ? req.body.subject.trim().slice(0, 200)
+          : '[An Ninh Ca Trực] Báo cáo ca trực';
+      const bodyText =
+        typeof req.body?.bodyText === 'string' ? req.body.bodyText.slice(0, 20000) : '';
+      const pdfBase64 = typeof req.body?.pdfBase64 === 'string' ? req.body.pdfBase64 : '';
+      const pdfFilename =
+        typeof req.body?.pdfFilename === 'string' && req.body.pdfFilename.trim()
+          ? req.body.pdfFilename.trim().slice(0, 120)
+          : 'bao-cao-ca-truc.pdf';
+
+      let toEmails: string[] = Array.isArray(req.body?.toEmails)
+        ? req.body.toEmails
+            .filter((e: unknown): e is string => typeof e === 'string' && e.includes('@'))
+            .map((e: string) => e.trim().toLowerCase())
+        : [];
+
+      // Only send to configured, active recipients (the app must not relay mail to arbitrary addresses).
+      const allowed = (
+        getDb().prepare('SELECT email FROM report_recipients WHERE active = 1').all() as { email: string }[]
+      ).map((r) => r.email.toLowerCase());
+      toEmails = toEmails.length === 0 ? allowed : [...new Set(toEmails)].filter((e) => allowed.includes(e));
+
+      if (toEmails.length === 0) {
+        res.status(400).json({ error: 'Chưa có người nhận email nào đang hoạt động.' });
+        return;
+      }
+
+      const attachments = pdfBase64
+        ? [
+            {
+              filename: pdfFilename,
+              content: Buffer.from(pdfBase64.replace(/^data:.*;base64,/, ''), 'base64'),
+              contentType: 'application/pdf',
+            },
+          ]
+        : undefined;
+
+      const htmlBody = `<pre style="white-space:pre-wrap;font-family:inherit;margin:0;">${bodyText
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')}</pre>`;
+      const html = wrapEmailHtml(subject, htmlBody, getAppUrl(req));
+
+      let sentCount = 0;
+      let skippedCount = 0;
+      let failedCount = 0;
+      for (const to of toEmails) {
+        const result = await sendEmail({ to, subject, html, text: bodyText, attachments });
+        if (result.ok) sentCount++;
+        else if (result.skipped) skippedCount++;
+        else failedCount++;
+      }
+
+      res.json({ ok: true, sentCount, skippedCount, failedCount });
+    },
+  );
+
+  router.post('/email/test', requireRole('admin'), async (req, res) => {
+    const to =
+      typeof req.body?.toEmail === 'string' && req.body.toEmail.includes('@')
+        ? req.body.toEmail.trim().toLowerCase()
+        : req.authUser!.user.email;
+    const result = await sendEmail({
+      to,
+      subject: '[An Ninh Ca Trực] Kiểm tra cấu hình SMTP',
+      html: wrapEmailHtml(
+        'Kiểm tra cấu hình SMTP thành công',
+        `<p>Email này được gửi thử từ trang quản trị <strong>An Ninh Ca Trực</strong>.</p>`,
+        getAppUrl(req),
+      ),
+      text: 'Kiểm tra cấu hình SMTP thành công.',
+    });
+    res.json(result);
+  });
+
+  router.get('/email/logs', requireRole('admin'), (_req, res) => {
+    const rows = getDb()
+      .prepare('SELECT id, to_email, subject, status, error, created_at FROM email_log ORDER BY id DESC LIMIT 20')
+      .all();
+    res.json(rows);
+  });
+
+  return router;
+}

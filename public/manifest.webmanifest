@@ -1,0 +1,18 @@
+{
+  "name": "An Ninh Ca Trực — Checklist Bảo Vệ",
+  "short_name": "An Ninh Ca Trực",
+  "description": "Hệ thống checklist kiểm tra ca trực bảo vệ và tổng hợp báo cáo an ninh tòa nhà.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#0f172a",
+  "lang": "vi",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
