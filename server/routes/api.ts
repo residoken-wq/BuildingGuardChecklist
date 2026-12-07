@@ -5,6 +5,7 @@ import multer from 'multer';
 import path from 'path';
 import { createPasswordToken, getDb, getUploadsDir } from '../db';
 import { getAppUrl, mapRecipientRow, requireAuth, requireRole, type AuthContextPayload } from '../auth';
+import { getClientIp, isIpAllowed, parseAllowList } from '../ipAllow';
 import { isSmtpConfigured, sendEmail, sendInstantIssueAlert, sendInviteEmail, wrapEmailHtml } from '../mail';
 import { evaluateOnTime, SHIFT_DEFINITIONS } from '../../src/constants/checklist';
 import type {
@@ -583,101 +584,95 @@ export function createApiRouter() {
   router.get('/users', requireRole('admin'), (_req, res) => {
     const rows = getDb()
       .prepare(
-        `SELECT id, email, display_name, role, assigned_shift, phone, active, created_at, updated_at
+        `SELECT id, email, display_name, role, assigned_shift, phone, active, allowed_ips,
+                last_login_at, last_login_ip, password_hash IS NOT NULL AS has_password, created_at, updated_at
          FROM users ORDER BY display_name ASC, email ASC`,
       )
-      .all() as {
-      id: string;
-      email: string;
-      display_name: string;
-      role: UserRole;
-      assigned_shift: AssignedShift;
-      phone: string;
-      active: number;
-      created_at: string;
-      updated_at: string;
-    }[];
-
-    res.json(
-      rows.map((r) => ({
-        rosterId: r.id,
-        id: r.id,
-        email: r.email,
-        fullName: r.display_name || r.email,
-        displayName: r.display_name || r.email,
-        role: r.role,
-        assignedShift: r.assigned_shift,
-        phone: r.phone,
-        active: Boolean(r.active),
-        createdAt: r.created_at,
-        updatedAt: r.updated_at,
-      })),
-    );
+      .all() as DbUserListRow[];
+    res.json(rows.map(mapUserRow));
   });
 
+  /**
+   * Create a user, or update the one with this email (legacy upsert used by older clients).
+   * On update, fields that are not sent keep their current value — in particular `role`,
+   * so saving a guard's shift can never demote an admin.
+   */
   router.post('/users', requireRole('admin'), (req, res) => {
     const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
-    const fullName =
-      typeof req.body?.fullName === 'string'
-        ? req.body.fullName.trim().slice(0, 100)
-        : typeof req.body?.displayName === 'string'
-          ? req.body.displayName.trim().slice(0, 100)
-          : '';
-    const role: UserRole =
-      req.body?.role === 'admin' || req.body?.role === 'recipient' ? req.body.role : 'guard';
-    const assignedShift: AssignedShift =
-      req.body?.assignedShift === 'morning' || req.body?.assignedShift === 'evening'
-        ? req.body.assignedShift
-        : 'both';
-    const phone = typeof req.body?.phone === 'string' ? req.body.phone.trim().slice(0, 30) : '';
-    const active = req.body?.active !== false;
-
-    if (!email || !email.includes('@')) {
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 200) {
       res.status(400).json({ error: 'Email không hợp lệ.' });
       return;
     }
 
     const db = getDb();
-    const now = new Date().toISOString();
-    const existing = db
-      .prepare('SELECT id, password_hash FROM users WHERE lower(email) = ?')
-      .get(email) as { id: string; password_hash: string | null } | undefined;
-
-    let userId = existing?.id || crypto.randomUUID();
-    let inviteLink: string | null = null;
+    const existing = db.prepare('SELECT * FROM users WHERE lower(email) = ?').get(email) as
+      | DbUserListRow
+      | undefined;
 
     if (existing) {
-      db.prepare(
-        `UPDATE users SET display_name = ?, role = ?, assigned_shift = ?, phone = ?, active = ?, updated_at = ?
-         WHERE id = ?`,
-      ).run(fullName || email, role, assignedShift, phone, active ? 1 : 0, now, userId);
-    } else {
-      db.prepare(
-        `INSERT INTO users (id, email, password_hash, display_name, role, assigned_shift, phone, active, created_at, updated_at)
-         VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run(userId, email, fullName || email, role, assignedShift, phone, active ? 1 : 0, now, now);
-
-      const rawToken = createPasswordToken(db, userId, 'invite');
-      inviteLink = `${getAppUrl(req)}/set-password?token=${rawToken}`;
-      if (!isSmtpConfigured()) console.log(`[users] Invite link for ${email}: ${inviteLink}`);
-      sendInviteEmail(email, fullName || email, inviteLink).catch((err) => {
-        console.error('[users] Invite email error:', err);
-      });
+      const result = applyUserUpdate(req, existing, req.body);
+      if ('error' in result) {
+        res.status(400).json({ error: result.error });
+        return;
+      }
+      res.json({ ...result.user, inviteLink: null });
+      return;
     }
 
-    res.status(existing ? 200 : 201).json({
-      rosterId: userId,
-      id: userId,
+    const fields = readUserFields(req.body, null);
+    if ('error' in fields) {
+      res.status(400).json({ error: fields.error });
+      return;
+    }
+    const userId = crypto.randomUUID();
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO users (id, email, password_hash, display_name, role, assigned_shift, phone, active,
+                          allowed_ips, created_at, updated_at)
+       VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      userId,
       email,
-      fullName: fullName || email,
-      role,
-      assignedShift,
-      phone,
-      active,
-      inviteLink,
-      createdAt: now,
-      updatedAt: now,
-    });
+      fields.displayName || email,
+      fields.role,
+      fields.assignedShift,
+      fields.phone,
+      fields.active ? 1 : 0,
+      fields.allowedIps,
+      now,
+      now,
+    );
+
+    const inviteLink = issueInvite(req, userId, email, fields.displayName || email);
+    res.status(201).json({ ...getUserDto(userId), inviteLink });
+  });
+
+  router.patch('/users/:id', requireRole('admin'), (req, res) => {
+    const existing = getDb().prepare('SELECT * FROM users WHERE id = ?').get(req.params.id) as
+      | DbUserListRow
+      | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Không tìm thấy tài khoản.' });
+      return;
+    }
+    const result = applyUserUpdate(req, existing, req.body);
+    if ('error' in result) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json(result.user);
+  });
+
+  router.post('/users/:id/invite', requireRole('admin'), (req, res) => {
+    const user = getDb()
+      .prepare('SELECT id, email, display_name FROM users WHERE id = ?')
+      .get(req.params.id) as { id: string; email: string; display_name: string } | undefined;
+    if (!user) {
+      res.status(404).json({ error: 'Không tìm thấy tài khoản.' });
+      return;
+    }
+    const inviteLink = issueInvite(req, user.id, user.email, user.display_name || user.email);
+    res.json({ ok: true, inviteLink, emailed: isSmtpConfigured() });
   });
 
   router.delete('/users/:id', requireRole('admin'), (req, res) => {
@@ -686,7 +681,19 @@ export function createApiRouter() {
       res.status(400).json({ error: 'Không thể tự xóa tài khoản đang đăng nhập.' });
       return;
     }
-    getDb().prepare('DELETE FROM users WHERE id = ?').run(targetId);
+    const db = getDb();
+    const target = db.prepare('SELECT role, active FROM users WHERE id = ?').get(targetId) as
+      | { role: UserRole; active: number }
+      | undefined;
+    if (!target) {
+      res.status(404).json({ error: 'Không tìm thấy tài khoản.' });
+      return;
+    }
+    if (target.role === 'admin' && target.active && countActiveAdmins(db, targetId) === 0) {
+      res.status(400).json({ error: 'Không thể xóa quản trị viên cuối cùng.' });
+      return;
+    }
+    db.prepare('DELETE FROM users WHERE id = ?').run(targetId);
     res.json({ ok: true });
   });
 
@@ -1050,4 +1057,146 @@ export function createApiRouter() {
   });
 
   return router;
+}
+
+// ---------------- User accounts (helpers) ----------------
+
+interface DbUserListRow {
+  id: string;
+  email: string;
+  display_name: string;
+  role: UserRole;
+  assigned_shift: AssignedShift;
+  phone: string;
+  active: number;
+  allowed_ips: string;
+  last_login_at: string;
+  last_login_ip: string;
+  has_password?: number;
+  password_hash?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+function mapUserRow(r: DbUserListRow) {
+  return {
+    rosterId: r.id,
+    id: r.id,
+    email: r.email,
+    fullName: r.display_name || r.email,
+    displayName: r.display_name || r.email,
+    role: r.role,
+    assignedShift: r.assigned_shift,
+    phone: r.phone,
+    active: Boolean(r.active),
+    allowedIps: r.allowed_ips || '',
+    lastLoginAt: r.last_login_at || '',
+    lastLoginIp: r.last_login_ip || '',
+    hasPassword: r.has_password !== undefined ? Boolean(r.has_password) : Boolean(r.password_hash),
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+function getUserDto(userId: string) {
+  const row = getDb()
+    .prepare(
+      `SELECT id, email, display_name, role, assigned_shift, phone, active, allowed_ips,
+              last_login_at, last_login_ip, password_hash IS NOT NULL AS has_password, created_at, updated_at
+       FROM users WHERE id = ?`,
+    )
+    .get(userId) as DbUserListRow;
+  return mapUserRow(row);
+}
+
+function countActiveAdmins(db: ReturnType<typeof getDb>, excludeId: string): number {
+  const row = db
+    .prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'admin' AND active = 1 AND id != ?")
+    .get(excludeId) as { n: number };
+  return row.n;
+}
+
+interface UserFields {
+  displayName: string;
+  role: UserRole;
+  assignedShift: AssignedShift;
+  phone: string;
+  active: boolean;
+  allowedIps: string;
+}
+
+/** Reads user fields from a request body; anything not sent falls back to `current` (or defaults). */
+function readUserFields(body: Record<string, unknown> | undefined, current: DbUserListRow | null): UserFields | { error: string } {
+  const b = body || {};
+  const name =
+    typeof b.fullName === 'string' ? b.fullName : typeof b.displayName === 'string' ? b.displayName : undefined;
+  const role = b.role === 'admin' || b.role === 'recipient' || b.role === 'guard' ? b.role : undefined;
+  const shift = b.assignedShift === 'morning' || b.assignedShift === 'evening' || b.assignedShift === 'both' ? b.assignedShift : undefined;
+
+  let allowedIps = current?.allowed_ips || '';
+  if (b.allowedIps !== undefined) {
+    const parsed = parseAllowList(b.allowedIps);
+    if (parsed.invalid.length > 0) {
+      return { error: `IP / dải IP không hợp lệ: ${parsed.invalid.join(', ')}` };
+    }
+    allowedIps = parsed.normalized;
+  }
+
+  return {
+    displayName: name !== undefined ? name.trim().slice(0, 100) : current?.display_name || '',
+    role: role ?? current?.role ?? 'guard',
+    assignedShift: shift ?? current?.assigned_shift ?? 'both',
+    phone: typeof b.phone === 'string' ? b.phone.trim().slice(0, 30) : current?.phone || '',
+    active: typeof b.active === 'boolean' ? b.active : current ? Boolean(current.active) : true,
+    allowedIps,
+  };
+}
+
+function applyUserUpdate(
+  req: express.Request,
+  existing: DbUserListRow,
+  body: Record<string, unknown> | undefined,
+): { user: ReturnType<typeof mapUserRow> } | { error: string } {
+  const fields = readUserFields(body, existing);
+  if ('error' in fields) return fields;
+
+  const db = getDb();
+  const isSelf = existing.id === req.authUser!.user.uid;
+  if (isSelf && fields.role !== 'admin') return { error: 'Không thể tự hạ quyền quản trị của chính mình.' };
+  if (isSelf && !fields.active) return { error: 'Không thể tự khóa tài khoản đang đăng nhập.' };
+  if (isSelf && !isIpAllowed(fields.allowedIps, getClientIp(req))) {
+    return {
+      error: `Danh sách IP phải có IP hiện tại của bạn (${getClientIp(req)}), nếu không bạn sẽ tự khóa mình.`,
+    };
+  }
+  const losesAdmin = existing.role === 'admin' && existing.active && (fields.role !== 'admin' || !fields.active);
+  if (losesAdmin && countActiveAdmins(db, existing.id) === 0) {
+    return { error: 'Phải còn ít nhất một quản trị viên đang hoạt động.' };
+  }
+
+  db.prepare(
+    `UPDATE users SET display_name = ?, role = ?, assigned_shift = ?, phone = ?, active = ?, allowed_ips = ?, updated_at = ?
+     WHERE id = ?`,
+  ).run(
+    fields.displayName || existing.email,
+    fields.role,
+    fields.assignedShift,
+    fields.phone,
+    fields.active ? 1 : 0,
+    fields.allowedIps,
+    new Date().toISOString(),
+    existing.id,
+  );
+  return { user: getUserDto(existing.id) };
+}
+
+/** Creates a set-password link (72h) and emails it; returns the link so the admin can share it manually. */
+function issueInvite(req: express.Request, userId: string, email: string, name: string): string {
+  const rawToken = createPasswordToken(getDb(), userId, 'invite');
+  const inviteLink = `${getAppUrl(req)}/set-password?token=${rawToken}`;
+  if (!isSmtpConfigured()) console.log(`[users] Invite link for ${email}: ${inviteLink}`);
+  sendInviteEmail(email, name, inviteLink).catch((err) => {
+    console.error('[users] Invite email error:', err);
+  });
+  return inviteLink;
 }

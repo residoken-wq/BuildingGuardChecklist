@@ -1,10 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { Mail, Plus, RefreshCw, Send, Shield, Trash2, UserCheck, Users } from 'lucide-react';
+import { Mail, Pencil, Plus, RefreshCw, Send, Shield, Trash2, UserCheck, Users } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import {
   deleteGuardRoster,
   deleteReportRecipient,
   listEmailLogs,
+  resendUserInvite,
   sendTestEmail,
+  updateUserAccount,
   upsertGuardRoster,
   upsertReportRecipient,
   type EmailLogEntry,
@@ -16,6 +19,7 @@ import type {
   RecipientFrequency,
   RecipientScope,
   ReportRecipient,
+  UserRole,
 } from '../types';
 import {
   labelAssignedShift,
@@ -42,10 +46,15 @@ export function RecipientsAdminView({ recipients, roster, onRefresh }: Recipient
   const [preferredFormat, setPreferredFormat] = useState<ExportFormat>('pdf');
   const [savingRecipient, setSavingRecipient] = useState(false);
 
-  // Guard roster form
-  const [guardEmail, setGuardEmail] = useState('');
-  const [guardName, setGuardName] = useState('');
-  const [guardShift, setGuardShift] = useState<AssignedShift>('morning');
+  // Account form (create or edit)
+  const { user, clientIp } = useAuth();
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [accEmail, setAccEmail] = useState('');
+  const [accName, setAccName] = useState('');
+  const [accRole, setAccRole] = useState<UserRole>('guard');
+  const [accShift, setAccShift] = useState<AssignedShift>('morning');
+  const [accIps, setAccIps] = useState('');
+  const [accActive, setAccActive] = useState(true);
 
   // SMTP test & logs
   const [emailLogs, setEmailLogs] = useState<EmailLogEntry[]>([]);
@@ -153,34 +162,85 @@ export function RecipientsAdminView({ recipients, roster, onRefresh }: Recipient
     }
   };
 
-  const handleAddGuard = async (e: React.FormEvent) => {
+  const resetAccountForm = () => {
+    setEditingId(null);
+    setAccEmail('');
+    setAccName('');
+    setAccRole('guard');
+    setAccShift('morning');
+    setAccIps('');
+    setAccActive(true);
+  };
+
+  const handleEditAccount = (g: GuardRosterEntry) => {
+    setEditingId(g.rosterId);
+    setAccEmail(g.email);
+    setAccName(g.fullName);
+    setAccRole(g.role ?? 'guard');
+    setAccShift(g.assignedShift);
+    setAccIps(g.allowedIps ?? '');
+    setAccActive(g.active);
+    setNotice(null);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleSaveAccount = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanEmail = guardEmail.trim().toLowerCase();
-    if (!cleanEmail || !cleanEmail.includes('@') || !guardName.trim()) {
-      setNotice({ type: 'err', text: 'Vui lòng nhập đầy đủ tên bảo vệ và email Google.' });
+    const cleanEmail = accEmail.trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes('@') || !accName.trim()) {
+      setNotice({ type: 'err', text: 'Vui lòng nhập đầy đủ họ tên và email hợp lệ.' });
       return;
     }
 
     setSavingGuard(true);
     setNotice(null);
     try {
-      await upsertGuardRoster({
-        email: cleanEmail,
-        fullName: guardName.trim(),
-        assignedShift: guardShift,
-        active: true,
-      });
+      if (editingId) {
+        await updateUserAccount(editingId, {
+          fullName: accName.trim(),
+          role: accRole,
+          assignedShift: accShift,
+          active: accActive,
+          allowedIps: accIps,
+        });
+        setNotice({ type: 'ok', text: `Đã cập nhật tài khoản ${cleanEmail}.` });
+      } else {
+        const created = await upsertGuardRoster({
+          email: cleanEmail,
+          fullName: accName.trim(),
+          role: accRole,
+          assignedShift: accShift,
+          active: true,
+          allowedIps: accIps,
+        });
+        setNotice({
+          type: 'ok',
+          text: created.inviteLink
+            ? `Đã tạo ${labelRole(accRole).toLowerCase()} ${cleanEmail} và gửi email mời đặt mật khẩu.`
+            : `Email ${cleanEmail} đã có tài khoản — đã cập nhật thông tin.`,
+        });
+      }
+      resetAccountForm();
       await onRefresh();
-      setGuardEmail('');
-      setGuardName('');
-      setNotice({
-        type: 'ok',
-        text: `Đã phân ca cho bảo vệ ${guardName.trim()} (${cleanEmail}).`,
-      });
-    } catch {
-      setNotice({ type: 'err', text: 'Không thể lưu phân ca bảo vệ.' });
+    } catch (err) {
+      setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Không thể lưu tài khoản.' });
     } finally {
       setSavingGuard(false);
+    }
+  };
+
+  const handleResendInvite = async (g: GuardRosterEntry) => {
+    setNotice(null);
+    try {
+      const res = await resendUserInvite(g.rosterId);
+      if (res.emailed) {
+        setNotice({ type: 'ok', text: `Đã gửi lại email mời tới ${g.email}.` });
+      } else {
+        // SMTP not configured: show the link so the admin can send it via Zalo.
+        setNotice({ type: 'ok', text: `SMTP chưa cấu hình. Gửi link này cho ${g.email}: ${res.inviteLink}` });
+      }
+    } catch (err) {
+      setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Không thể gửi lại email mời.' });
     }
   };
 
@@ -188,10 +248,11 @@ export function RecipientsAdminView({ recipients, roster, onRefresh }: Recipient
     try {
       await deleteGuardRoster(rosterId);
       setConfirmDeleteId(null);
+      if (editingId === rosterId) resetAccountForm();
       await onRefresh();
-      setNotice({ type: 'ok', text: 'Đã xóa bảo vệ khỏi bảng phân ca.' });
-    } catch {
-      setNotice({ type: 'err', text: 'Không thể xóa bảo vệ.' });
+      setNotice({ type: 'ok', text: 'Đã xóa tài khoản.' });
+    } catch (err) {
+      setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Không thể xóa tài khoản.' });
     }
   };
 
@@ -228,12 +289,12 @@ export function RecipientsAdminView({ recipients, roster, onRefresh }: Recipient
             }`}
           >
             <Users className="w-3.5 h-3.5" />
-            Phân ca Bảo vệ ({roster.length})
+            Tài khoản & phân ca ({roster.length})
           </button>
         </div>
 
         <p className="text-xs text-slate-500">
-          Phân quyền được áp dụng trực tiếp trên Firestore Security Rules.
+          Phân quyền và giới hạn IP được kiểm tra trên máy chủ ở mọi lần truy cập.
         </p>
       </div>
 
@@ -469,109 +530,221 @@ export function RecipientsAdminView({ recipients, roster, onRefresh }: Recipient
           </div>
         </div>
       ) : (
-        /* Guard Shift Roster Tab */
+        /* Accounts tab: guards, admins, recipients + per-user IP allowlist */
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
           <form
-            onSubmit={handleAddGuard}
+            onSubmit={handleSaveAccount}
             className="xl:col-span-4 bg-white border border-slate-200 rounded-xl p-5 space-y-4"
           >
             <div className="space-y-1">
-              <h2 className="text-sm font-semibold text-slate-900">Phân ca trực cho Bảo vệ</h2>
+              <h2 className="text-sm font-semibold text-slate-900">
+                {editingId ? 'Sửa tài khoản' : 'Thêm tài khoản'}
+              </h2>
               <p className="text-xs text-slate-500 leading-relaxed">
-                Gắn email tài khoản Google của bảo vệ vào Ca ngày (trước 08:00) hoặc Ca tối (trước 23:00) để hệ thống tự mở đúng checklist ca trực của họ.
+                {editingId
+                  ? 'Email không đổi được. Để trống danh sách IP nếu cho phép truy cập từ mọi nơi.'
+                  : 'Hệ thống gửi email mời đặt mật khẩu (hạn 72 giờ) tới địa chỉ này.'}
               </p>
             </div>
 
             <div className="space-y-3 text-xs">
               <div className="space-y-1">
-                <label htmlFor="guard-email" className="block font-medium text-slate-700">
-                  Email Google của bảo vệ *
+                <label htmlFor="acc-email" className="block font-medium text-slate-700">
+                  Email đăng nhập *
                 </label>
                 <input
-                  id="guard-email"
+                  id="acc-email"
                   type="email"
                   required
-                  value={guardEmail}
-                  onChange={(e) => setGuardEmail(e.target.value)}
-                  placeholder="baove.cangay@gmail.com"
-                  className="w-full min-h-[40px] px-3 py-2 text-sm text-slate-900 bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  disabled={Boolean(editingId)}
+                  value={accEmail}
+                  onChange={(e) => setAccEmail(e.target.value)}
+                  placeholder="baove01@example.com"
+                  className="w-full min-h-[40px] px-3 py-2 text-base sm:text-sm text-slate-900 bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:text-slate-500"
                 />
               </div>
 
               <div className="space-y-1">
-                <label htmlFor="guard-fullname" className="block font-medium text-slate-700">
-                  Họ và tên bảo vệ *
+                <label htmlFor="acc-name" className="block font-medium text-slate-700">
+                  Họ và tên *
                 </label>
                 <input
-                  id="guard-fullname"
+                  id="acc-name"
                   type="text"
                   required
-                  value={guardName}
-                  onChange={(e) => setGuardName(e.target.value)}
-                  placeholder="Nguyễn Văn Hùng"
-                  className="w-full min-h-[40px] px-3 py-2 text-sm text-slate-900 bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  value={accName}
+                  onChange={(e) => setAccName(e.target.value)}
+                  placeholder="Bảo vệ Test 01"
+                  className="w-full min-h-[40px] px-3 py-2 text-base sm:text-sm text-slate-900 bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
                 />
               </div>
 
-              <div className="space-y-1">
-                <label htmlFor="guard-shift" className="block font-medium text-slate-700">
-                  Ca trực phụ trách
-                </label>
-                <select
-                  id="guard-shift"
-                  value={guardShift}
-                  onChange={(e) => setGuardShift(e.target.value as AssignedShift)}
-                  className="w-full min-h-[40px] px-3 py-2 text-xs text-slate-900 bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
-                >
-                  <option value="morning">Ca ngày (A · Trước giờ hoạt động)</option>
-                  <option value="evening">Ca tối (B · Sau khi đóng cửa lễ tân)</option>
-                  <option value="both">Linh hoạt (Cả Ca ngày & Ca tối)</option>
-                </select>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label htmlFor="acc-role" className="block font-medium text-slate-700">
+                    Vai trò
+                  </label>
+                  <select
+                    id="acc-role"
+                    value={accRole}
+                    disabled={editingId === user?.uid}
+                    onChange={(e) => setAccRole(e.target.value as UserRole)}
+                    className="w-full min-h-[40px] px-2.5 py-2 text-xs text-slate-900 bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:text-slate-500"
+                  >
+                    <option value="guard">Bảo vệ</option>
+                    <option value="admin">Quản trị viên</option>
+                    <option value="recipient">Người nhận báo cáo</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label htmlFor="acc-shift" className="block font-medium text-slate-700">
+                    Ca trực
+                  </label>
+                  <select
+                    id="acc-shift"
+                    value={accShift}
+                    disabled={accRole !== 'guard'}
+                    onChange={(e) => setAccShift(e.target.value as AssignedShift)}
+                    className="w-full min-h-[40px] px-2.5 py-2 text-xs text-slate-900 bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:text-slate-400"
+                  >
+                    <option value="morning">Ca ngày (A)</option>
+                    <option value="evening">Ca tối (B)</option>
+                    <option value="both">Cả hai ca</option>
+                  </select>
+                </div>
               </div>
+
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="acc-ips" className="block font-medium text-slate-700">
+                    IP được phép truy cập
+                  </label>
+                  {clientIp && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setAccIps((v) => (v.split(/[\s,;]+/).includes(clientIp) ? v : [v.trim(), clientIp].filter(Boolean).join(', ')))
+                      }
+                      className="text-[11px] font-medium text-blue-700 hover:underline cursor-pointer"
+                    >
+                      + Thêm IP của tôi
+                    </button>
+                  )}
+                </div>
+                <textarea
+                  id="acc-ips"
+                  rows={3}
+                  value={accIps}
+                  onChange={(e) => setAccIps(e.target.value)}
+                  placeholder="Để trống = mọi IP. Ví dụ: 113.161.10.20, 192.168.1.0/24"
+                  className="w-full px-3 py-2 text-base sm:text-sm font-mono text-slate-900 bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+                <p className="text-[11px] text-slate-500 leading-relaxed">
+                  IP lẻ hoặc dải CIDR, cách nhau bằng dấu phẩy / xuống dòng.
+                  {clientIp ? ` IP hiện tại của bạn: ${clientIp}.` : ''}
+                </p>
+              </div>
+
+              {editingId && (
+                <label className="flex items-center gap-2 text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={accActive}
+                    disabled={editingId === user?.uid}
+                    onChange={(e) => setAccActive(e.target.checked)}
+                  />
+                  Tài khoản đang hoạt động
+                </label>
+              )}
             </div>
 
-            <button
-              type="submit"
-              disabled={savingGuard}
-              className="w-full min-h-[44px] px-4 py-2.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
-            >
-              <UserCheck className="w-4 h-4" />
-              {savingGuard ? 'Đang lưu...' : 'Lưu phân ca bảo vệ'}
-            </button>
+            <div className="flex gap-2">
+              <button
+                type="submit"
+                disabled={savingGuard}
+                className="flex-1 min-h-[44px] px-4 py-2.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+              >
+                <UserCheck className="w-4 h-4" />
+                {savingGuard ? 'Đang lưu...' : editingId ? 'Lưu thay đổi' : 'Thêm & gửi email mời'}
+              </button>
+              {editingId && (
+                <button
+                  type="button"
+                  onClick={resetAccountForm}
+                  className="min-h-[44px] px-4 py-2.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg cursor-pointer"
+                >
+                  Hủy
+                </button>
+              )}
+            </div>
           </form>
 
           <div className="xl:col-span-8 bg-white border border-slate-200 rounded-xl overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-slate-900">Danh sách phân ca bảo vệ</h3>
-              <span className="text-xs font-mono text-slate-500">{roster.length} nhân sự</span>
+              <h3 className="text-sm font-semibold text-slate-900">Danh sách tài khoản</h3>
+              <span className="text-xs font-mono text-slate-500">
+                {roster.filter((g) => g.role === 'admin').length} quản trị · {roster.length} tài khoản
+              </span>
             </div>
 
             {roster.length === 0 ? (
-              <div className="p-8 text-center space-y-1.5">
-                <p className="text-sm font-medium text-slate-900">Chưa cấu hình phân ca cố định</p>
-                <p className="text-xs text-slate-500">
-                  Mặc định hệ thống vẫn tự nhận diện Ca ngày hoặc Ca tối theo giờ hiện tại khi bất kỳ bảo vệ nào đăng nhập.
-                </p>
-              </div>
+              <div className="p-8 text-center text-xs text-slate-500">Chưa có tài khoản nào.</div>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr className="bg-slate-50 border-b border-slate-200 text-slate-500">
-                      <th className="py-3 px-4 font-semibold">Bảo vệ</th>
-                      <th className="py-3 px-4 font-semibold">Ca phụ trách</th>
+                      <th className="py-3 px-4 font-semibold">Tài khoản</th>
+                      <th className="py-3 px-4 font-semibold">Vai trò · Ca</th>
+                      <th className="py-3 px-4 font-semibold">IP được phép</th>
+                      <th className="py-3 px-4 font-semibold">Đăng nhập gần nhất</th>
                       <th className="py-3 px-4 font-semibold text-right">Thao tác</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {roster.map((g) => (
-                      <tr key={g.rosterId} className="hover:bg-slate-50">
+                      <tr key={g.rosterId} className={`hover:bg-slate-50 ${g.active ? '' : 'opacity-60'}`}>
                         <td className="py-3 px-4">
-                          <p className="font-semibold text-slate-900">{g.fullName}</p>
+                          <p className="font-semibold text-slate-900">
+                            {g.fullName}
+                            {g.rosterId === user?.uid && <span className="ml-1.5 text-[11px] font-normal text-slate-500">(bạn)</span>}
+                          </p>
                           <p className="text-slate-500 font-mono text-[11px]">{g.email}</p>
+                          {!g.active && <p className="text-[11px] text-red-700">Đã khóa</p>}
+                          {g.active && g.hasPassword === false && (
+                            <p className="text-[11px] text-amber-700">Chưa kích hoạt (chưa đặt mật khẩu)</p>
+                          )}
                         </td>
-                        <td className="py-3 px-4 text-slate-700 font-medium whitespace-nowrap">
-                          {labelAssignedShift(g.assignedShift)}
+                        <td className="py-3 px-4 whitespace-nowrap">
+                          <span
+                            className={`inline-block px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                              g.role === 'admin'
+                                ? 'bg-slate-900 text-white'
+                                : g.role === 'recipient'
+                                  ? 'bg-blue-50 text-blue-800'
+                                  : 'bg-emerald-50 text-emerald-800'
+                            }`}
+                          >
+                            {labelRole(g.role)}
+                          </span>
+                          {(g.role ?? 'guard') === 'guard' && (
+                            <p className="mt-1 text-slate-600">{labelAssignedShift(g.assignedShift)}</p>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 font-mono text-[11px] text-slate-700 max-w-[200px] break-words">
+                          {g.allowedIps ? g.allowedIps : <span className="font-sans text-slate-400">Mọi IP</span>}
+                        </td>
+                        <td className="py-3 px-4 text-[11px] text-slate-500 whitespace-nowrap">
+                          {g.lastLoginAt ? (
+                            <>
+                              {new Date(g.lastLoginAt).toLocaleString('vi-VN')}
+                              <br />
+                              <span className="font-mono">{g.lastLoginIp}</span>
+                            </>
+                          ) : (
+                            '—'
+                          )}
                         </td>
                         <td className="py-3 px-4 text-right whitespace-nowrap">
                           {confirmDeleteId === g.rosterId ? (
@@ -592,14 +765,36 @@ export function RecipientsAdminView({ recipients, roster, onRefresh }: Recipient
                               </button>
                             </span>
                           ) : (
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteId(g.rosterId)}
-                              className="inline-flex items-center gap-1 text-red-700 hover:underline cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                              Xóa
-                            </button>
+                            <span className="inline-flex items-center gap-3">
+                              <button
+                                type="button"
+                                onClick={() => handleEditAccount(g)}
+                                className="inline-flex items-center gap-1 text-slate-700 hover:underline cursor-pointer"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                                Sửa
+                              </button>
+                              {g.hasPassword === false && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleResendInvite(g)}
+                                  className="inline-flex items-center gap-1 text-blue-700 hover:underline cursor-pointer"
+                                >
+                                  <Send className="w-3.5 h-3.5" />
+                                  Gửi lại mời
+                                </button>
+                              )}
+                              {g.rosterId !== user?.uid && (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(g.rosterId)}
+                                  className="inline-flex items-center gap-1 text-red-700 hover:underline cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  Xóa
+                                </button>
+                              )}
+                            </span>
                           )}
                         </td>
                       </tr>
@@ -697,4 +892,10 @@ export function RecipientsAdminView({ recipients, roster, onRefresh }: Recipient
       </div>
     </div>
   );
+}
+
+function labelRole(role: UserRole | undefined): string {
+  if (role === 'admin') return 'Quản trị viên';
+  if (role === 'recipient') return 'Người nhận báo cáo';
+  return 'Bảo vệ';
 }

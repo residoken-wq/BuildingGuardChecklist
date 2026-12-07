@@ -14,7 +14,10 @@ const distDir = path.join(rootDir, 'dist');
 
 export function createApp() {
   const app = express();
-  app.set('trust proxy', 1);
+  // Number of reverse proxies in front of the app (NPM = 1). Decides req.ip, which the
+  // per-user IP allowlist and the login rate limit rely on. Override with TRUST_PROXY.
+  const trustProxy = process.env.TRUST_PROXY ?? '1';
+  app.set('trust proxy', /^\d+$/.test(trustProxy) ? Number(trustProxy) : trustProxy);
   // /api/email/send-report carries a base64 PDF and has its own 10mb parser.
   const jsonParser = express.json({ limit: '1mb' });
   app.use((req, res, next) => (req.path === '/api/email/send-report' ? next() : jsonParser(req, res, next)));

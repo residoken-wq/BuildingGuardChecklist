@@ -214,20 +214,41 @@ export async function listGuardRoster(): Promise<GuardRosterEntry[]> {
   return apiJson<GuardRosterEntry[]>('/api/users');
 }
 
+/** Creates a user (server sends the invite email). For an existing email, fields not sent keep their value. */
 export async function upsertGuardRoster(params: {
   email: string;
   fullName: string;
   assignedShift: AssignedShift;
   active: boolean;
   role?: UserRole;
+  allowedIps?: string;
 }): Promise<GuardRosterEntry & { inviteLink?: string | null }> {
   return apiJson<GuardRosterEntry & { inviteLink?: string | null }>('/api/users', {
     method: 'POST',
-    body: JSON.stringify({
-      ...params,
-      role: params.role || 'guard',
-    }),
+    body: JSON.stringify(params),
   });
+}
+
+export async function updateUserAccount(
+  userId: string,
+  patch: Partial<{
+    fullName: string;
+    role: UserRole;
+    assignedShift: AssignedShift;
+    active: boolean;
+    allowedIps: string;
+  }>,
+): Promise<GuardRosterEntry> {
+  return apiJson<GuardRosterEntry>(`/api/users/${encodeURIComponent(userId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  });
+}
+
+export async function resendUserInvite(
+  userId: string,
+): Promise<{ ok: boolean; inviteLink: string; emailed: boolean }> {
+  return apiJson(`/api/users/${encodeURIComponent(userId)}/invite`, { method: 'POST' });
 }
 
 export async function deleteGuardRoster(rosterId: string): Promise<void> {
