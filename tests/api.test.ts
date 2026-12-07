@@ -618,6 +618,6 @@ describe('BuildingGuardChecklist API & RBAC', () => {
       .put(`/api/reports/${today}_morning_${guard1Uid}_today-check/draft`)
       .set('Cookie', guard1Cookie)
       .send({ date: today, shiftType: 'morning', items });
-    expect(ok.status).toBe(200);
+    expect([ok.status, ok.body.error]).toEqual([200, undefined]);
   });
 });
