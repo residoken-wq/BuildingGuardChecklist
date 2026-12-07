@@ -86,6 +86,16 @@ function summarizeItemsServer(items: ChecklistItemRecord[]) {
   return { completedCount, okCount, issueCount };
 }
 
+/** Today's date (YYYY-MM-DD) in Vietnam, independent of the server's timezone. */
+export function todayInVietnam(now = new Date()): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(now);
+}
+
 /**
  * Validates checklist items against the shift's current template (admins can edit it) plus the
  * items already stored in the report, and stores each item's title as a snapshot so later
@@ -206,6 +216,10 @@ export function createApiRouter() {
       res.status(400).json({ error: 'Dữ liệu báo cáo không hợp lệ.' });
       return;
     }
+    if (date > todayInVietnam()) {
+      res.status(400).json({ error: 'Không thể làm báo cáo cho ngày trong tương lai.', code: 'future_date' });
+      return;
+    }
 
     const db = getDb();
     const existing = db
@@ -291,6 +305,10 @@ export function createApiRouter() {
 
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
       res.status(400).json({ error: 'Dữ liệu báo cáo không hợp lệ.' });
+      return;
+    }
+    if (date > todayInVietnam()) {
+      res.status(400).json({ error: 'Không thể làm báo cáo cho ngày trong tương lai.', code: 'future_date' });
       return;
     }
 
