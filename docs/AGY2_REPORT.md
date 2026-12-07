@@ -85,6 +85,17 @@
   - `npm run lint` (`tsc --noEmit`): pass.
   - `npm run build`: pass — bundle chính giảm từ ~1,192 kB xuống 301 kB (89.99 kB gzip); `AdminDashboardView` (445 kB), `jspdf` (399 kB), `ExportCenterView`, `RecipientsAdminView` được tách chunk riêng.
 
+### T7 — Docker & triển khai
+- **Đã làm:**
+  - Tạo [Dockerfile](file:///Dockerfile) multi-stage (`node:22-alpine`), build client + server, chạy user non-root `node`, `TZ=Asia/Ho_Chi_Minh`, `HEALTHCHECK` gọi `/api/health`.
+  - Tạo [.dockerignore](file:///\.dockerignore) loại trừ `node_modules`, `dist`, `dist-server`, `.git`, `data`, `.env*`.
+  - Tạo [docker-compose.yml](file:///docker-compose.yml) mapping `8080:3000`, volume `./data:/app/data`, `env_file: .env`.
+  - Tạo [deploy/README.md](file:///deploy/README.md) hướng dẫn chi tiết cho owner: khởi chạy trên VPS `192.168.250.40`, cấu hình `ufw` chỉ mở 8080 cho `192.168.250.10`, cấu hình Nginx Proxy Manager (`<DOMAIN>`, SSL, `client_max_body_size 20m`), backup cron giữ 14 bản, cập nhật phiên bản mới.
+- **Kiểm chứng:**
+  - `npm run lint` (`tsc --noEmit`): pass.
+  - `npm run build`: pass.
+  - (Không chạy docker build/deploy trên host theo quy tắc).
+
 ---
 
 ## Câu hỏi cho owner

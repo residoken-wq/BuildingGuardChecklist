@@ -1,0 +1,14 @@
+services:
+  app:
+    build: .
+    image: guard-checklist:latest
+    container_name: guard-checklist
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      - TZ=Asia/Ho_Chi_Minh
+      - PORT=3000
+    ports:
+      - "8080:3000"          # NPM 192.168.250.10 trỏ vào 192.168.250.40:8080
+    volumes:
+      - ./data:/app/data
