@@ -1,82 +1,73 @@
-# Hướng dẫn triển khai Self-Host (Docker + Nginx Proxy Manager)
+# Triển khai An Ninh Ca Trực lên VPS (Docker + GHCR + Nginx Proxy Manager)
 
-Tài liệu dành cho owner để triển khai **An Ninh Ca Trực (BuildingGuardChecklist)** lên VPS `192.168.250.40` và public qua Nginx Proxy Manager (`192.168.250.10`).
+Luồng: push lên `main` → GitHub Actions (`.github/workflows/build-image.yml`) build image và đẩy lên
+`ghcr.io/residoken-wq/building-guard-checklist` (tag `latest` + `sha-<commit>`). **Workflow không tự deploy.**
+Owner chạy `deploy/deploy.sh` trên VPS để pull image về.
 
----
+- VPS: `192.168.250.40` (cần Docker + docker compose plugin + curl)
+- Nginx Proxy Manager: `192.168.250.10`
+- Thư mục trên VPS: `/opt/guard-checklist` (đổi bằng biến `DEPLOY_DIR`)
 
-## 1. Chuẩn bị trên VPS (`192.168.250.40`)
+## 1. Lần đầu
 
 ```bash
-git clone <REPO_URL> guard-checklist
-cd guard-checklist
-cp .env.example .env
+sudo mkdir -p /opt/guard-checklist && sudo chown "$USER" /opt/guard-checklist
+curl -fsSL https://raw.githubusercontent.com/residoken-wq/BuildingGuardChecklist/main/deploy/deploy.sh | bash
 ```
 
-Mở `.env` và điền các giá trị thật (không commit file `.env`):
+Lần chạy đầu script tạo `/opt/guard-checklist/app.env` rồi dừng. Mở file đó điền giá trị thật:
 
-- `APP_URL=https://<DOMAIN>` (dùng để tạo link trong email mời & đặt lại mật khẩu)
-- `SESSION_SECRET=<chuỗi ngẫu nhiên 64 ký tự hex>` (tạo bằng `openssl rand -hex 32`)
-- `ADMIN_EMAIL=<email quản trị viên>`
+- `APP_URL=https://<domain>`
+- `SESSION_SECRET` = kết quả của `openssl rand -hex 32` (app **không chạy** nếu để giá trị mẫu)
+- `ADMIN_EMAIL` = email quản trị viên đầu tiên
 - `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`
 
-Tạo thư mục lưu dữ liệu (SQLite + ảnh upload) và khởi chạy container:
+Chạy lại lệnh `curl ... | bash` ở trên. Admin nhận email "đặt mật khẩu" (hạn 72 giờ). Nếu SMTP chưa
+cấu hình, link in trong `docker logs guard-checklist`.
 
-```bash
-mkdir -p data/uploads data/backup
-docker compose up -d --build
-```
-
-Kiểm tra container và log bootstrap admin (nếu SMTP chưa cấu hình, link kích hoạt admin sẽ in trong log):
-
-```bash
-docker compose ps
-docker compose logs -f app
-```
-
----
-
-## 2. Cấu hình Firewall trên VPS (`192.168.250.40`)
-
-Chỉ cho phép Nginx Proxy Manager (`192.168.250.10`) truy cập cổng `8080`:
+Firewall: chỉ cho NPM vào cổng 8080
 
 ```bash
 sudo ufw allow from 192.168.250.10 to any port 8080 proto tcp
-sudo ufw reload
 ```
 
----
+## 2. Nginx Proxy Manager (192.168.250.10)
 
-## 3. Cấu hình Nginx Proxy Manager (`192.168.250.10`)
+Proxy Host mới:
 
-Tạo **Proxy Host** mới:
+- Domain Names: `<domain>` · Scheme `http` · Forward `192.168.250.40` port `8080`
+- Bật Block Common Exploits
+- SSL: Let's Encrypt + Force SSL + HTTP/2
+- Tab Advanced: `client_max_body_size 20m;` (upload ảnh + PDF đính kèm email)
 
-- **Domain Names:** `<DOMAIN>` (domain public do owner cung cấp)
-- **Scheme:** `http`
-- **Forward Hostname / IP:** `192.168.250.40`
-- **Forward Port:** `8080`
-- **Block Common Exploits:** Bật
-- **SSL:** Request a new SSL Certificate (Let's Encrypt) + bật **Force SSL** + **HTTP/2 Support**
-- **Tab Advanced** (cho phép upload ảnh sự cố & gửi PDF đính kèm):
-  ```nginx
-  client_max_body_size 20m;
-  ```
-
----
-
-## 4. Sao lưu định kỳ (Backup)
-
-Thêm cron job hằng ngày trên VPS (ví dụ lúc `02:00`), giữ lại 14 bản gần nhất:
+## 3. Cập nhật / rollback
 
 ```bash
-0 2 * * * cd /path/to/guard-checklist && sqlite3 data/app.db ".backup data/backup/app-$(date +\%F).db" && tar -czf data/backup/uploads-$(date +\%F).tar.gz data/uploads && find data/backup -type f -mtime +14 -delete
+# bản mới nhất trên main
+curl -fsSL https://raw.githubusercontent.com/residoken-wq/BuildingGuardChecklist/main/deploy/deploy.sh | bash
+# một bản cụ thể (tag lấy ở GitHub → Actions → build-image → Summary)
+curl -fsSL .../deploy/deploy.sh | bash -s -- sha-<commit>
+# quay về bản trước
+curl -fsSL .../deploy/deploy.sh | bash -s -- --rollback
 ```
 
----
+Mỗi lần deploy, script: tải `compose.yaml` mới nhất → pull image (ghim theo digest) → backup
+`data/app.db` vào `backup/` (giữ 14 bản) → khởi động lại → kiểm tra `http://127.0.0.1:8080/api/health`.
+Health check lỗi thì **tự rollback** về bản đang chạy trước đó. Nhật ký: `/opt/guard-checklist/deploy.log`.
 
-## 5. Cập nhật phiên bản mới
+Nếu package GHCR là private, chạy một lần `docker login ghcr.io` (dùng PAT quyền `read:packages`).
+
+## 4. Backup định kỳ
+
+Dữ liệu nằm hết trong `/opt/guard-checklist/data` (SQLite `app.db` + `uploads/`). Cron hằng ngày 02:00:
+
+```cron
+0 2 * * * cd /opt/guard-checklist && docker run --rm -v "$PWD/data:/data" -v "$PWD/backup:/backup" alpine:3 sh -c 'apk add -q sqlite && sqlite3 /data/app.db ".backup /backup/daily-$(date +\%F).db" && tar -czf /backup/uploads-$(date +\%F).tar.gz -C /data uploads' && find backup \( -name 'daily-*' -o -name 'uploads-*' \) -mtime +14 -delete
+```
+
+## 5. Chạy thử local bằng Docker
 
 ```bash
-cd /path/to/guard-checklist
-git pull
-docker compose up -d --build
+docker build -t guard-checklist:dev .
+docker run --rm -p 8080:3000 --env-file .env -e NODE_ENV=production -v "$PWD/data:/app/data" guard-checklist:dev
 ```

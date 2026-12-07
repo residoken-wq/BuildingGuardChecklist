@@ -5,7 +5,7 @@ import multer from 'multer';
 import path from 'path';
 import { createPasswordToken, getDb, getUploadsDir } from '../db';
 import { getAppUrl, mapRecipientRow, requireAuth, requireRole, type AuthContextPayload } from '../auth';
-import { sendEmail, sendInstantIssueAlert, sendInviteEmail, wrapEmailHtml } from '../mail';
+import { isSmtpConfigured, sendEmail, sendInstantIssueAlert, sendInviteEmail, wrapEmailHtml } from '../mail';
 import { evaluateOnTime, SHIFT_DEFINITIONS } from '../../src/constants/checklist';
 import type {
   AssignedShift,
@@ -234,11 +234,7 @@ export function createApiRouter() {
     const updated = db
       .prepare('SELECT * FROM shift_reports WHERE report_id = ?')
       .get(reportId) as DbShiftReportRow;
-    if (updated.issue_count > 0) {
-      sendInstantIssueAlert(updated, getAppUrl(req)).catch((err) => {
-        console.error('[mail] Instant issue alert error:', err);
-      });
-    }
+    // No instant alert on draft saves (they happen on every item change); alerts go out on submit.
     res.json(mapReportRow(updated));
   });
 
@@ -663,7 +659,7 @@ export function createApiRouter() {
 
       const rawToken = createPasswordToken(db, userId, 'invite');
       inviteLink = `${getAppUrl(req)}/set-password?token=${rawToken}`;
-      console.log(`[users] Invite link for ${email}: ${inviteLink}`);
+      if (!isSmtpConfigured()) console.log(`[users] Invite link for ${email}: ${inviteLink}`);
       sendInviteEmail(email, fullName || email, inviteLink).catch((err) => {
         console.error('[users] Invite email error:', err);
       });
@@ -781,7 +777,7 @@ export function createApiRouter() {
       ).run(userId, email, fullName || email, active ? 1 : 0, now, now);
       const rawToken = createPasswordToken(db, userId, 'invite');
       const link = `${getAppUrl(req)}/set-password?token=${rawToken}`;
-      console.log(`[recipients] Invite link for ${email}: ${link}`);
+      if (!isSmtpConfigured()) console.log(`[recipients] Invite link for ${email}: ${link}`);
       sendInviteEmail(email, fullName || email, link).catch((err) => {
         console.error('[recipients] Invite email error:', err);
       });
@@ -987,12 +983,11 @@ export function createApiRouter() {
             .map((e: string) => e.trim().toLowerCase())
         : [];
 
-      if (toEmails.length === 0) {
-        const rows = getDb()
-          .prepare('SELECT email FROM report_recipients WHERE active = 1')
-          .all() as { email: string }[];
-        toEmails = rows.map((r) => r.email);
-      }
+      // Only send to configured, active recipients (the app must not relay mail to arbitrary addresses).
+      const allowed = (
+        getDb().prepare('SELECT email FROM report_recipients WHERE active = 1').all() as { email: string }[]
+      ).map((r) => r.email.toLowerCase());
+      toEmails = toEmails.length === 0 ? allowed : [...new Set(toEmails)].filter((e) => allowed.includes(e));
 
       if (toEmails.length === 0) {
         res.status(400).json({ error: 'Chưa có người nhận email nào đang hoạt động.' });

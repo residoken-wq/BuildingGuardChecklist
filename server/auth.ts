@@ -4,7 +4,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import rateLimit from 'express-rate-limit';
 import jwt from 'jsonwebtoken';
 import { createPasswordToken, getDb, hashToken } from './db';
-import { sendResetPasswordEmail } from './mail';
+import { isSmtpConfigured, sendResetPasswordEmail } from './mail';
 import type { AssignedShift, ReportRecipient, UserProfile, UserRole } from '../src/types';
 
 export const SESSION_COOKIE_NAME = 'gc_session';
@@ -30,11 +30,12 @@ declare global {
   }
 }
 
-function getSessionSecret(): string {
+export function getSessionSecret(): string {
   const secret = process.env.SESSION_SECRET;
-  if (!secret || secret === 'change-me-to-a-random-64-char-hex-string') {
+  if (!secret || secret === 'change-me-to-a-random-64-char-hex-string' || secret.length < 32) {
     if (process.env.NODE_ENV === 'production') {
-      console.warn('[auth] WARNING: SESSION_SECRET is not configured with a strong secret!');
+      // A known/weak secret lets anyone forge a session cookie: refuse to run.
+      throw new Error('SESSION_SECRET must be a random string of at least 32 characters (openssl rand -hex 32).');
     }
     return secret || 'dev-only-insecure-secret-change-me';
   }
@@ -252,7 +253,7 @@ export function createAuthRouter() {
       if (user) {
         const rawToken = createPasswordToken(db, user.id, 'reset');
         const link = `${getAppUrl(req)}/set-password?token=${rawToken}`;
-        console.log(`[auth] Password reset requested for ${user.email}: ${link}`);
+        if (!isSmtpConfigured()) console.log(`[auth] Password reset requested for ${user.email}: ${link}`);
         sendResetPasswordEmail(user.email, user.display_name || user.email, link).catch((err) => {
           console.error('[auth] Failed to send reset email:', err);
         });

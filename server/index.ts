@@ -3,7 +3,7 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { attachAuth, authCookieParser, createAuthRouter } from './auth';
+import { attachAuth, authCookieParser, createAuthRouter, getSessionSecret } from './auth';
 import { startScheduledJobs } from './cron';
 import { bootstrapAdmin, initDb } from './db';
 import { createApiRouter } from './routes/api';
@@ -15,7 +15,9 @@ const distDir = path.join(rootDir, 'dist');
 export function createApp() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '1mb' }));
+  // /api/email/send-report carries a base64 PDF and has its own 10mb parser.
+  const jsonParser = express.json({ limit: '1mb' });
+  app.use((req, res, next) => (req.path === '/api/email/send-report' ? next() : jsonParser(req, res, next)));
   app.use(authCookieParser);
   app.use(attachAuth);
 
@@ -51,6 +53,9 @@ export function createApp() {
 const port = Number(process.env.PORT || 3001);
 
 if (process.env.NODE_ENV !== 'test') {
+  if (process.env.NODE_ENV === 'production') {
+    getSessionSecret(); // fail fast on a missing/weak SESSION_SECRET
+  }
   const db = initDb();
   bootstrapAdmin(db);
   startScheduledJobs();
