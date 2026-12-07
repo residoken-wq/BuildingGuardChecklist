@@ -13,14 +13,17 @@
 #   4. Health check fails -> automatic rollback to the previous release.
 # It never prints or parses app.env (secrets); docker compose reads it directly.
 #
-# Env: DEPLOY_DIR (default /opt/guard-checklist), APP_PORT (default 8080), BRANCH (default main)
+# Env: DEPLOY_DIR (default /opt/guard-checklist), BRANCH (default main),
+#      APP_PORT (host port; default = the port of the running release, else 8080 — set it once, it is remembered)
 set -euo pipefail
 umask 077
 
 REPO_RAW="https://raw.githubusercontent.com/residoken-wq/BuildingGuardChecklist/${BRANCH:-main}/deploy"
 IMAGE="ghcr.io/residoken-wq/building-guard-checklist"
 DEPLOY_DIR="${DEPLOY_DIR:-/opt/guard-checklist}"
-APP_PORT="${APP_PORT:-8080}"
+SAVED_PORT="$(sed -n 's/^APP_PORT=//p' "$DEPLOY_DIR/release.env" 2>/dev/null || true)"
+APP_PORT="${APP_PORT:-${SAVED_PORT:-8080}}"
+[[ "$APP_PORT" =~ ^[0-9]{2,5}$ ]] || { echo "ERROR: invalid APP_PORT: $APP_PORT" >&2; exit 1; }
 HEALTH_URL="http://127.0.0.1:${APP_PORT}/api/health"
 KEEP_BACKUPS=14
 

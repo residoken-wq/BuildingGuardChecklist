@@ -7,6 +7,7 @@ Owner chạy `deploy/deploy.sh` trên VPS để pull image về.
 - VPS: `192.168.250.40` (cần Docker + docker compose plugin + curl)
 - Nginx Proxy Manager: `192.168.250.10`
 - Thư mục trên VPS: `/opt/guard-checklist` (đổi bằng biến `DEPLOY_DIR`)
+- Production: https://guard-app.pace.edu.vn → NPM → `192.168.250.40:3201`. Cổng đặt một lần bằng `APP_PORT=3201` khi chạy script, các lần sau script tự nhớ (lưu trong `release.env`).
 
 ## 1. Lần đầu
 
@@ -25,17 +26,17 @@ Lần chạy đầu script tạo `/opt/guard-checklist/app.env` rồi dừng. M�
 Chạy lại lệnh `curl ... | bash` ở trên. Admin nhận email "đặt mật khẩu" (hạn 72 giờ). Nếu SMTP chưa
 cấu hình, link in trong `docker logs guard-checklist`.
 
-Firewall: chỉ cho NPM vào cổng 8080
+Firewall: chỉ cho NPM vào cổng của app (production: 3201)
 
 ```bash
-sudo ufw allow from 192.168.250.10 to any port 8080 proto tcp
+sudo ufw allow from 192.168.250.10 to any port 3201 proto tcp
 ```
 
 ## 2. Nginx Proxy Manager (192.168.250.10)
 
 Proxy Host mới:
 
-- Domain Names: `<domain>` · Scheme `http` · Forward `192.168.250.40` port `8080`
+- Domain Names: `<domain>` · Scheme `http` · Forward `192.168.250.40` port `3201` (cổng `APP_PORT`)
 - Bật Block Common Exploits
 - SSL: Let's Encrypt + Force SSL + HTTP/2
 - Tab Advanced: `client_max_body_size 20m;` (upload ảnh + PDF đính kèm email)
@@ -52,7 +53,7 @@ curl -fsSL .../deploy/deploy.sh | bash -s -- --rollback
 ```
 
 Mỗi lần deploy, script: tải `compose.yaml` mới nhất → pull image (ghim theo digest) → backup
-`data/app.db` vào `backup/` (giữ 14 bản) → khởi động lại → kiểm tra `http://127.0.0.1:8080/api/health`.
+`data/app.db` vào `backup/` (giữ 14 bản) → khởi động lại → kiểm tra `http://127.0.0.1:$APP_PORT/api/health`.
 Health check lỗi thì **tự rollback** về bản đang chạy trước đó. Nhật ký: `/opt/guard-checklist/deploy.log`.
 
 Nếu package GHCR là private, chạy một lần `docker login ghcr.io` (dùng PAT quyền `read:packages`).
