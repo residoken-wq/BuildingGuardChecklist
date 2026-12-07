@@ -1,4 +1,5 @@
 import cron from 'node-cron';
+import { purgeOldActivity } from './activity';
 import { getDb } from './db';
 import { sendDigestSummary } from './mail';
 
@@ -30,6 +31,20 @@ function shiftDate(dateStr: string, deltaDays: number): string {
 }
 
 export function startScheduledJobs(): void {
+  // Activity history is kept 180 days; purge older rows every night.
+  cron.schedule(
+    '30 3 * * *',
+    () => {
+      try {
+        const removed = purgeOldActivity();
+        if (removed > 0) console.log(`[activity] Purged ${removed} entries older than the retention period.`);
+      } catch (err) {
+        console.error('[activity] Purge failed:', err);
+      }
+    },
+    { timezone: 'Asia/Ho_Chi_Minh' },
+  );
+
   let lastDailyRun = '';
   let lastWeeklyRun = '';
   let lastMonthlyRun = '';

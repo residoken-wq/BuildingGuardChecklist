@@ -77,32 +77,30 @@ export function AuthGate() {
               <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-2">
                 <div className="flex items-center justify-between text-xs text-slate-500">
                   <span className="font-semibold text-slate-900">Ca Ngày · Phần A</span>
-                  <span className="font-mono tabular-nums">Hạn 08:00</span>
                 </div>
                 <p className="text-sm font-medium text-slate-900">
                   {SHIFT_DEFINITIONS.morning.fullTitle}
                 </p>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  {SHIFT_DEFINITIONS.morning.scheduleRule} · 8 hạng mục kiểm tra sân thượng đến tầng hầm B1.
+                  Kiểm tra từ sân thượng đến tầng hầm B1 trước giờ hoạt động.
                 </p>
               </div>
 
               <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-2">
                 <div className="flex items-center justify-between text-xs text-slate-500">
                   <span className="font-semibold text-slate-900">Ca Tối · Phần B</span>
-                  <span className="font-mono tabular-nums">Hạn 23:00</span>
                 </div>
                 <p className="text-sm font-medium text-slate-900">
                   {SHIFT_DEFINITIONS.evening.fullTitle}
                 </p>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  {SHIFT_DEFINITIONS.evening.scheduleRule} · 8 hạng mục tắt điện, khóa phòng, niêm phong & hầm B1.
+                  Tắt điện, khóa phòng, niêm phong & kiểm tra hầm B1 sau giờ hoạt động.
                 </p>
               </div>
             </div>
           </div>
 
-          <div className="lg:col-span-5 flex flex-col justify-center">
+          <div className="lg:col-span-5 flex flex-col justify-center order-first lg:order-none">
             <div className="bg-white border border-slate-200 rounded-xl p-6 sm:p-7 space-y-5">
               <div className="space-y-2">
                 <div className="w-10 h-10 rounded-lg bg-slate-900 text-white flex items-center justify-center">
@@ -117,8 +115,8 @@ export function AuthGate() {
                 </h2>
                 <p className="text-sm text-slate-600 leading-relaxed">
                   {mode === 'login'
-                    ? 'Sử dụng email và mật khẩu được cấp bởi Quản trị viên.'
-                    : 'Nhập email tài khoản để nhận liên kết đặt lại mật khẩu.'}
+                    ? 'Bảo vệ đăng nhập bằng số điện thoại, quản lý đăng nhập bằng email, với mật khẩu do Quản trị viên cấp.'
+                    : 'Nhập email tài khoản để nhận liên kết đặt lại mật khẩu. Tài khoản đăng nhập bằng số điện thoại: liên hệ quản trị viên để được đặt lại mật khẩu.'}
                 </p>
               </div>
 
@@ -132,17 +130,18 @@ export function AuthGate() {
 
                   <div className="space-y-1.5">
                     <label htmlFor="login-email" className="block text-xs font-medium text-slate-700">
-                      Email
+                      Email hoặc số điện thoại
                     </label>
                     <input
                       id="login-email"
-                      type="email"
-                      inputMode="email"
-                      autoComplete="email"
+                      type="text"
+                      autoComplete="username"
+                      autoCapitalize="none"
+                      spellCheck={false}
                       required
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
-                      placeholder="baove@example.com"
+                      placeholder="0912345678 hoặc ten@example.com"
                       className="w-full min-h-[44px] px-3 py-2.5 text-base border border-slate-200 rounded-lg bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900"
                     />
                   </div>

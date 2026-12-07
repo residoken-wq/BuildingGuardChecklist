@@ -4,8 +4,10 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import rateLimit from 'express-rate-limit';
 import jwt from 'jsonwebtoken';
 import { createPasswordToken, getDb, hashToken } from './db';
+import { logActivity } from './activity';
 import { getClientIp, isAllowListEnforced, isIpAllowed } from './ipAllow';
 import { isSmtpConfigured, sendResetPasswordEmail } from './mail';
+import { isPlaceholderEmail, normalizePhone, publicEmail } from './phone';
 import type { AssignedShift, ReportRecipient, UserProfile, UserRole } from '../src/types';
 
 export const SESSION_COOKIE_NAME = 'gc_session';
@@ -116,14 +118,14 @@ export function hydrateAuthPayload(userId: string): AuthContextPayload | null {
   return {
     user: {
       uid: row.id,
-      email: row.email,
+      email: publicEmail(row.email),
       displayName: row.display_name || row.email,
     },
     role: row.role,
     profile: {
       uid: row.id,
       displayName: row.display_name || row.email,
-      email: row.email,
+      email: publicEmail(row.email),
       assignedShift: row.assigned_shift,
       phone: row.phone || '',
       createdAt: row.created_at,
@@ -169,6 +171,13 @@ export function attachAuth(req: Request, _res: Response, next: NextFunction): vo
     // Invalid or expired token: treat as unauthenticated
   }
   next();
+}
+
+function userLabelById(userId: string): string {
+  const u = getDb().prepare('SELECT display_name, email, phone FROM users WHERE id = ?').get(userId) as
+    | { display_name: string; email: string; phone: string }
+    | undefined;
+  return u ? u.display_name || publicEmail(u.email) || u.phone : '';
 }
 
 export function ipAllowedForUser(userId: string, ip: string): boolean {
@@ -228,27 +237,40 @@ export function createAuthRouter() {
   });
 
   router.post('/login', authLimiter, (req, res) => {
-    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    // "email" may hold an email address or a phone number (guards log in with their phone).
+    const rawId = req.body?.identifier ?? req.body?.email;
+    const identifier = typeof rawId === 'string' ? rawId.trim().toLowerCase() : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
 
-    if (!email || !password) {
-      res.status(400).json({ error: 'Vui lòng nhập email và mật khẩu.' });
+    if (!identifier || !password) {
+      res.status(400).json({ error: 'Vui lòng nhập email / số điện thoại và mật khẩu.' });
       return;
     }
 
     const db = getDb();
-    const row = db
-      .prepare('SELECT * FROM users WHERE lower(email) = ?')
-      .get(email) as DbUserRow | undefined;
+    let row: DbUserRow | undefined;
+    if (identifier.includes('@')) {
+      if (!isPlaceholderEmail(identifier)) {
+        row = db.prepare('SELECT * FROM users WHERE lower(email) = ?').get(identifier) as DbUserRow | undefined;
+      }
+    } else {
+      const phone = normalizePhone(identifier);
+      if (phone) {
+        row = db.prepare('SELECT * FROM users WHERE phone = ?').get(phone) as DbUserRow | undefined;
+      }
+    }
 
+    const badCredentials = 'Email / số điện thoại hoặc mật khẩu không đúng.';
     if (!row || !row.active || !row.password_hash) {
-      res.status(401).json({ error: 'Email hoặc mật khẩu không đúng.' });
+      res.status(401).json({ error: badCredentials });
       return;
     }
 
+    const userLabel = row.display_name || publicEmail(row.email) || row.phone;
     const ok = bcrypt.compareSync(password, row.password_hash);
     if (!ok) {
-      res.status(401).json({ error: 'Email hoặc mật khẩu không đúng.' });
+      logActivity(req, { userId: row.id, userLabel, action: 'auth.login-failed', detail: 'Sai mật khẩu' });
+      res.status(401).json({ error: badCredentials });
       return;
     }
 
@@ -260,6 +282,7 @@ export function createAuthRouter() {
 
     const ip = getClientIp(req);
     if (!ipAllowedForUser(row.id, ip)) {
+      logActivity(req, { userId: row.id, userLabel, action: 'auth.ip-blocked', detail: `IP ${ip} không được phép` });
       res.status(403).json({ error: ipBlockedMessage(ip), code: 'ip_not_allowed' });
       return;
     }
@@ -270,10 +293,17 @@ export function createAuthRouter() {
       row.id,
     );
     setSessionCookie(req, res, row.id);
+    logActivity(req, {
+      userId: row.id,
+      userLabel,
+      action: 'auth.login',
+      detail: identifier.includes('@') ? 'Đăng nhập bằng email' : 'Đăng nhập bằng số điện thoại',
+    });
     res.json({ ...payload, clientIp: ip });
   });
 
-  router.post('/logout', (_req, res) => {
+  router.post('/logout', (req, res) => {
+    if (req.authUser) logActivity(req, { action: 'auth.logout' });
     res.clearCookie(SESSION_COOKIE_NAME, { path: '/' });
     res.json({ ok: true });
   });
@@ -284,7 +314,7 @@ export function createAuthRouter() {
 
   router.post('/forgot', authLimiter, (req, res) => {
     const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
-    if (email) {
+    if (email && !isPlaceholderEmail(email)) {
       const db = getDb();
       const user = db
         .prepare('SELECT id, email, display_name FROM users WHERE lower(email) = ? AND active = 1')
@@ -350,6 +380,11 @@ export function createAuthRouter() {
       db.prepare('UPDATE password_tokens SET used_at = ? WHERE token_hash = ?').run(now, tokenHash);
     });
     tx();
+    logActivity(req, {
+      userId: tokenRow.user_id,
+      userLabel: userLabelById(tokenRow.user_id),
+      action: tokenRow.purpose === 'invite' ? 'auth.accept-invite' : 'auth.reset-password',
+    });
 
     // Password is saved either way; only open a session from an allowed IP.
     const payload = ipAllowedForUser(tokenRow.user_id, getClientIp(req))

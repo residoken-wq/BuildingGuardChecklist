@@ -1,3 +1,4 @@
+import { SHIFT_DEFINITIONS } from '../constants/checklist';
 import type { AssignedShift, ExportFormat, RecipientFrequency, RecipientScope, ShiftType } from '../types';
 
 export function formatDateISO(date: Date): string {
@@ -110,7 +111,7 @@ export function labelAssignedShift(shift: AssignedShift): string {
 }
 
 export function labelShiftShort(shift: ShiftType): string {
-  return shift === 'morning' ? 'Ca ngày (A)' : 'Ca tối (B)';
+  return SHIFT_DEFINITIONS[shift]?.shortLabel || (shift === 'morning' ? 'Ca ngày (A)' : 'Ca tối (B)');
 }
 
 export function labelRecipientScope(scope: RecipientScope): string {

@@ -6,8 +6,12 @@ import path from 'path';
 import { createPasswordToken, getDb, getUploadsDir } from '../db';
 import { getAppUrl, mapRecipientRow, requireAuth, requireRole, type AuthContextPayload } from '../auth';
 import { getClientIp, isIpAllowed, parseAllowList } from '../ipAllow';
+import { isPlaceholderEmail, makePlaceholderEmail, normalizePhone, publicEmail } from '../phone';
+import { ACTIVITY_RETENTION_DAYS, logActivity } from '../activity';
+import { getAllShiftSettings, resetShiftSettings, saveShiftSettings, validateShiftSettings } from '../shiftConfig';
+import bcrypt from 'bcryptjs';
 import { isSmtpConfigured, sendEmail, sendInstantIssueAlert, sendInviteEmail, wrapEmailHtml } from '../mail';
-import { evaluateOnTime, SHIFT_DEFINITIONS } from '../../src/constants/checklist';
+import { evaluateOnTime, itemTitle, SHIFT_DEFINITIONS, SHIFT_TYPES } from '../../src/constants/checklist';
 import type {
   AssignedShift,
   ChecklistItemRecord,
@@ -81,19 +85,47 @@ function summarizeItemsServer(items: ChecklistItemRecord[]) {
   return { completedCount, okCount, issueCount };
 }
 
-function sanitizeItems(rawItems: unknown): ChecklistItemRecord[] | null {
-  if (!Array.isArray(rawItems) || rawItems.length !== 8) return null;
-  return rawItems.map((item, idx) => {
+/**
+ * Validates checklist items against the shift's current template (admins can edit it) plus the
+ * items already stored in the report, and stores each item's title as a snapshot so later
+ * template edits never change what a report says.
+ */
+function sanitizeItems(
+  rawItems: unknown,
+  shiftType: ShiftType,
+  existing?: DbShiftReportRow,
+): ChecklistItemRecord[] | null {
+  if (!Array.isArray(rawItems) || rawItems.length === 0 || rawItems.length > 60) return null;
+  const titles = new Map<number, string>();
+  if (existing) {
+    try {
+      for (const it of JSON.parse(existing.items) as ChecklistItemRecord[]) {
+        titles.set(it.itemIndex, itemTitle(shiftType, it));
+      }
+    } catch {
+      // ignore unreadable legacy items
+    }
+  }
+  for (const tpl of SHIFT_DEFINITIONS[shiftType].items) titles.set(tpl.itemIndex, tpl.title);
+
+  const seen = new Set<number>();
+  const result: ChecklistItemRecord[] = [];
+  for (const item of rawItems) {
     const obj = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+    const itemIndex = Number(obj.itemIndex);
+    if (!Number.isInteger(itemIndex) || !titles.has(itemIndex) || seen.has(itemIndex)) return null;
+    seen.add(itemIndex);
     const status = obj.status === 'ok' || obj.status === 'issue' ? obj.status : 'pending';
-    return {
-      itemIndex: typeof obj.itemIndex === 'number' ? obj.itemIndex : idx + 1,
+    result.push({
+      itemIndex,
+      title: titles.get(itemIndex),
       status,
       completedAt: typeof obj.completedAt === 'string' ? obj.completedAt.slice(0, 64) : '',
       note: typeof obj.note === 'string' ? obj.note.slice(0, 1000) : '',
-      photoCount: typeof obj.photoCount === 'number' && obj.photoCount >= 0 ? obj.photoCount : 0,
-    };
-  });
+      photoCount: typeof obj.photoCount === 'number' && obj.photoCount >= 0 ? Math.min(50, obj.photoCount) : 0,
+    });
+  }
+  return result;
 }
 
 function canAccessReport(authUser: AuthContextPayload, report: DbShiftReportRow): boolean {
@@ -168,9 +200,8 @@ export function createApiRouter() {
     const reportId = req.params.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
     const date = typeof req.body?.date === 'string' ? req.body.date.trim() : '';
     const shiftType: ShiftType = req.body?.shiftType === 'evening' ? 'evening' : 'morning';
-    const items = sanitizeItems(req.body?.items);
 
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !items) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
       res.status(400).json({ error: 'Dữ liệu báo cáo không hợp lệ.' });
       return;
     }
@@ -189,6 +220,12 @@ export function createApiRouter() {
         res.status(403).json({ error: 'Báo cáo đã nộp, không thể chỉnh sửa.' });
         return;
       }
+    }
+
+    const items = sanitizeItems(req.body?.items, existing?.shift_type ?? shiftType, existing);
+    if (!items) {
+      res.status(400).json({ error: 'Danh sách hạng mục không khớp cấu hình ca trực. Tải lại trang rồi thử lại.' });
+      return;
     }
 
     const summary = summarizeItemsServer(items);
@@ -230,6 +267,7 @@ export function createApiRouter() {
         now,
         now,
       );
+      logActivity(req, { action: 'report.start', target: reportId, detail: `${date} · ${shiftLabel}` });
     }
 
     const updated = db
@@ -249,9 +287,8 @@ export function createApiRouter() {
     const reportId = req.params.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
     const date = typeof req.body?.date === 'string' ? req.body.date.trim() : '';
     const shiftType: ShiftType = req.body?.shiftType === 'evening' ? 'evening' : 'morning';
-    const items = sanitizeItems(req.body?.items);
 
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !items) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
       res.status(400).json({ error: 'Dữ liệu báo cáo không hợp lệ.' });
       return;
     }
@@ -270,6 +307,12 @@ export function createApiRouter() {
         res.status(403).json({ error: 'Báo cáo này đã được nộp trước đó.' });
         return;
       }
+    }
+
+    const items = sanitizeItems(req.body?.items, existing?.shift_type ?? shiftType, existing);
+    if (!items) {
+      res.status(400).json({ error: 'Danh sách hạng mục không khớp cấu hình ca trực. Tải lại trang rồi thử lại.' });
+      return;
     }
 
     const nowDate = new Date();
@@ -323,6 +366,11 @@ export function createApiRouter() {
     const updated = db
       .prepare('SELECT * FROM shift_reports WHERE report_id = ?')
       .get(reportId) as DbShiftReportRow;
+    logActivity(req, {
+      action: 'report.submit',
+      target: reportId,
+      detail: `${date} · ${shiftLabel} · ${summary.completedCount}/${items.length} mục · ${summary.issueCount} sự cố · ${onTime ? 'đúng hạn' : 'trễ hạn'}`,
+    });
     if (updated.issue_count > 0) {
       sendInstantIssueAlert(updated, getAppUrl(req)).catch((err) => {
         console.error('[mail] Instant issue alert error:', err);
@@ -358,6 +406,11 @@ export function createApiRouter() {
       res.status(404).json({ error: 'Không tìm thấy báo cáo.' });
       return;
     }
+    logActivity(req, {
+      action: 'report.followup',
+      target: reportId,
+      detail: `${incidentResolved ? 'Đã xử lý sự cố' : 'Chưa xử lý'}${status ? ` · trạng thái ${status}` : ''}`,
+    });
     res.json({ ok: true });
   });
 
@@ -382,6 +435,7 @@ export function createApiRouter() {
       }
     }
 
+    logActivity(req, { action: 'report.delete', target: reportId });
     res.json({ ok: true });
   });
 
@@ -457,7 +511,7 @@ export function createApiRouter() {
     }
 
     const itemIndex = Number(req.body?.itemIndex);
-    if (!Number.isInteger(itemIndex) || itemIndex < 1 || itemIndex > 8) {
+    if (!Number.isInteger(itemIndex) || itemIndex < 1 || itemIndex > 9999) {
       res.status(400).json({ error: 'itemIndex không hợp lệ.' });
       return;
     }
@@ -491,6 +545,7 @@ export function createApiRouter() {
       createdAt: now,
     };
 
+    logActivity(req, { action: 'photo.add', target: reportId, detail: `Hạng mục ${itemIndex}` });
     res.status(201).json(created);
   });
 
@@ -524,6 +579,7 @@ export function createApiRouter() {
     }
 
     db.prepare('DELETE FROM incident_photos WHERE id = ?').run(photoId);
+    logActivity(req, { action: 'photo.delete', target: reportId });
     const full = path.join(getUploadsDir(), path.basename(photo.file_path));
     if (fs.existsSync(full)) {
       fs.unlinkSync(full);
@@ -577,6 +633,7 @@ export function createApiRouter() {
     getDb()
       .prepare('UPDATE users SET display_name = ?, assigned_shift = ?, updated_at = ? WHERE id = ?')
       .run(displayName, assignedShift, now, authUser.user.uid);
+    logActivity(req, { action: 'profile.update', detail: `Ca: ${assignedShift}` });
 
     res.json({ ok: true });
   });
@@ -599,15 +656,20 @@ export function createApiRouter() {
    */
   router.post('/users', requireRole('admin'), (req, res) => {
     const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
-    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 200) {
+    const hasPhone = typeof req.body?.phone === 'string' && req.body.phone.trim() !== '';
+    if (!email && !hasPhone) {
+      res.status(400).json({ error: 'Cần nhập email hoặc số điện thoại.' });
+      return;
+    }
+    if (email && (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 200 || isPlaceholderEmail(email))) {
       res.status(400).json({ error: 'Email không hợp lệ.' });
       return;
     }
 
     const db = getDb();
-    const existing = db.prepare('SELECT * FROM users WHERE lower(email) = ?').get(email) as
-      | DbUserListRow
-      | undefined;
+    const existing = email
+      ? (db.prepare('SELECT * FROM users WHERE lower(email) = ?').get(email) as DbUserListRow | undefined)
+      : undefined;
 
     if (existing) {
       const result = applyUserUpdate(req, existing, req.body);
@@ -615,6 +677,7 @@ export function createApiRouter() {
         res.status(400).json({ error: result.error });
         return;
       }
+      logActivity(req, { action: 'user.update', target: describeUser(result.user) });
       res.json({ ...result.user, inviteLink: null });
       return;
     }
@@ -624,16 +687,28 @@ export function createApiRouter() {
       res.status(400).json({ error: fields.error });
       return;
     }
+    // Phone-only accounts cannot receive an invite: the admin must give them a starting password.
+    if (!email && !fields.passwordHash) {
+      res.status(400).json({ error: 'Tài khoản chỉ có số điện thoại cần mật khẩu ban đầu (tối thiểu 8 ký tự).' });
+      return;
+    }
+    const phoneOwner = findPhoneOwner(fields.phone, null);
+    if (phoneOwner) {
+      res.status(400).json({ error: `Số điện thoại ${fields.phone} đã thuộc tài khoản khác.` });
+      return;
+    }
     const userId = crypto.randomUUID();
+    const storedEmail = email || makePlaceholderEmail();
     const now = new Date().toISOString();
     db.prepare(
       `INSERT INTO users (id, email, password_hash, display_name, role, assigned_shift, phone, active,
                           allowed_ips, created_at, updated_at)
-       VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       userId,
-      email,
-      fields.displayName || email,
+      storedEmail,
+      fields.passwordHash,
+      fields.displayName || email || fields.phone,
       fields.role,
       fields.assignedShift,
       fields.phone,
@@ -643,8 +718,11 @@ export function createApiRouter() {
       now,
     );
 
-    const inviteLink = issueInvite(req, userId, email, fields.displayName || email);
-    res.status(201).json({ ...getUserDto(userId), inviteLink });
+    // With a password set by the admin there is nothing to accept: no invite email.
+    const inviteLink = fields.passwordHash ? null : issueInvite(req, userId, email, fields.displayName || email);
+    const createdUser = getUserDto(userId);
+    logActivity(req, { action: 'user.create', target: describeUser(createdUser), detail: `Vai trò: ${fields.role}` });
+    res.status(201).json({ ...createdUser, inviteLink });
   });
 
   router.patch('/users/:id', requireRole('admin'), (req, res) => {
@@ -660,6 +738,7 @@ export function createApiRouter() {
       res.status(400).json({ error: result.error });
       return;
     }
+    logActivity(req, { action: 'user.update', target: describeUser(result.user) });
     res.json(result.user);
   });
 
@@ -671,7 +750,12 @@ export function createApiRouter() {
       res.status(404).json({ error: 'Không tìm thấy tài khoản.' });
       return;
     }
+    if (isPlaceholderEmail(user.email)) {
+      res.status(400).json({ error: 'Tài khoản không có email. Hãy đặt mật khẩu mới trong phần Sửa tài khoản.' });
+      return;
+    }
     const inviteLink = issueInvite(req, user.id, user.email, user.display_name || user.email);
+    logActivity(req, { action: 'user.invite', target: user.display_name || user.email });
     res.json({ ok: true, inviteLink, emailed: isSmtpConfigured() });
   });
 
@@ -682,8 +766,8 @@ export function createApiRouter() {
       return;
     }
     const db = getDb();
-    const target = db.prepare('SELECT role, active FROM users WHERE id = ?').get(targetId) as
-      | { role: UserRole; active: number }
+    const target = db.prepare('SELECT role, active, display_name, email FROM users WHERE id = ?').get(targetId) as
+      | { role: UserRole; active: number; display_name: string; email: string }
       | undefined;
     if (!target) {
       res.status(404).json({ error: 'Không tìm thấy tài khoản.' });
@@ -694,6 +778,7 @@ export function createApiRouter() {
       return;
     }
     db.prepare('DELETE FROM users WHERE id = ?').run(targetId);
+    logActivity(req, { action: 'user.delete', target: target.display_name || publicEmail(target.email) || targetId });
     res.json({ ok: true });
   });
 
@@ -793,11 +878,16 @@ export function createApiRouter() {
     const row = db
       .prepare('SELECT * FROM report_recipients WHERE recipient_id = ?')
       .get(recipientId) as Parameters<typeof mapRecipientRow>[0];
+    logActivity(req, { action: existing ? 'recipient.update' : 'recipient.create', target: email });
     res.json(mapRecipientRow(row));
   });
 
   router.delete('/recipients/:id', requireRole('admin'), (req, res) => {
+    const removed = getDb()
+      .prepare('SELECT email FROM report_recipients WHERE recipient_id = ?')
+      .get(req.params.id) as { email: string } | undefined;
     getDb().prepare('DELETE FROM report_recipients WHERE recipient_id = ?').run(req.params.id);
+    if (removed) logActivity(req, { action: 'recipient.delete', target: removed.email });
     res.json({ ok: true });
   });
 
@@ -868,6 +958,7 @@ export function createApiRouter() {
         updatedBy,
         now,
       );
+    logActivity(req, { action: 'export-config.update' });
 
     res.json({
       autoExportOnSubmit: Boolean(b.autoExportOnSubmit),
@@ -1027,6 +1118,11 @@ export function createApiRouter() {
         else failedCount++;
       }
 
+      logActivity(req, {
+        action: 'email.send-report',
+        target: subject,
+        detail: `Gửi ${sentCount}, bỏ qua ${skippedCount}, lỗi ${failedCount}`,
+      });
       res.json({ ok: true, sentCount, skippedCount, failedCount });
     },
   );
@@ -1046,7 +1142,99 @@ export function createApiRouter() {
       ),
       text: 'Kiểm tra cấu hình SMTP thành công.',
     });
+    logActivity(req, { action: 'email.test', target: to, detail: result.ok ? 'Thành công' : 'Không gửi được' });
     res.json(result);
+  });
+
+  // ---------------- Shift settings (labels, start time, report deadline, checklist items) ----------------
+
+  router.get('/shift-config', requireAuth, (_req, res) => {
+    res.json(getAllShiftSettings());
+  });
+
+  router.put('/shift-config/:shiftType', requireRole('admin'), (req, res) => {
+    const shiftType = req.params.shiftType as ShiftType;
+    if (!SHIFT_TYPES.includes(shiftType)) {
+      res.status(404).json({ error: 'Ca trực không tồn tại.' });
+      return;
+    }
+    const before = SHIFT_DEFINITIONS[shiftType];
+    const result = validateShiftSettings(shiftType, req.body);
+    if ('error' in result) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    const s = result.settings;
+    const changes = [
+      before.startTime !== s.startTime ? `bắt đầu ${before.startTime} → ${s.startTime}` : '',
+      before.deadlineLabel !== s.deadline ? `hạn nộp ${before.deadlineLabel} → ${s.deadline}` : '',
+      before.items.length !== s.items.length ? `hạng mục ${before.items.length} → ${s.items.length}` : '',
+    ].filter(Boolean);
+    saveShiftSettings(shiftType, s, req.authUser!.user.email);
+    logActivity(req, {
+      action: 'shift-config.update',
+      target: s.shortLabel,
+      detail: changes.join('; ') || 'Cập nhật nội dung',
+    });
+    res.json(getAllShiftSettings());
+  });
+
+  router.delete('/shift-config/:shiftType', requireRole('admin'), (req, res) => {
+    const shiftType = req.params.shiftType as ShiftType;
+    if (!SHIFT_TYPES.includes(shiftType)) {
+      res.status(404).json({ error: 'Ca trực không tồn tại.' });
+      return;
+    }
+    resetShiftSettings(shiftType);
+    logActivity(req, { action: 'shift-config.reset', target: SHIFT_DEFINITIONS[shiftType].shortLabel });
+    res.json(getAllShiftSettings());
+  });
+
+  // ---------------- Activity history (kept ACTIVITY_RETENTION_DAYS days) ----------------
+
+  router.get('/activity', requireRole('admin'), (req, res) => {
+    const userId = typeof req.query.userId === 'string' ? req.query.userId : '';
+    const before = typeof req.query.before === 'string' ? Number(req.query.before) : 0;
+    const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 50));
+    const where: string[] = [];
+    const params: (string | number)[] = [];
+    if (userId) {
+      where.push('user_id = ?');
+      params.push(userId);
+    }
+    if (Number.isInteger(before) && before > 0) {
+      where.push('id < ?');
+      params.push(before);
+    }
+    const rows = getDb()
+      .prepare(
+        `SELECT id, user_id, user_label, action, target, detail, ip, created_at FROM activity_log
+         ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY id DESC LIMIT ?`,
+      )
+      .all(...params, limit) as {
+      id: number;
+      user_id: string;
+      user_label: string;
+      action: string;
+      target: string;
+      detail: string;
+      ip: string;
+      created_at: string;
+    }[];
+    res.json({
+      retentionDays: ACTIVITY_RETENTION_DAYS,
+      entries: rows.map((r) => ({
+        id: r.id,
+        userId: r.user_id,
+        userLabel: r.user_label,
+        action: r.action,
+        target: r.target,
+        detail: r.detail,
+        ip: r.ip,
+        createdAt: r.created_at,
+      })),
+      nextBefore: rows.length === limit ? rows[rows.length - 1].id : null,
+    });
   });
 
   router.get('/email/logs', requireRole('admin'), (_req, res) => {
@@ -1060,6 +1248,12 @@ export function createApiRouter() {
 }
 
 // ---------------- User accounts (helpers) ----------------
+
+/** Short label for activity log targets: name, then real email, then phone. */
+function describeUser(user: { displayName?: string; email?: string; phone?: string; uid?: string } | null | undefined): string {
+  if (!user) return '';
+  return user.displayName || user.email || user.phone || user.uid || '';
+}
 
 interface DbUserListRow {
   id: string;
@@ -1082,9 +1276,9 @@ function mapUserRow(r: DbUserListRow) {
   return {
     rosterId: r.id,
     id: r.id,
-    email: r.email,
-    fullName: r.display_name || r.email,
-    displayName: r.display_name || r.email,
+    email: publicEmail(r.email),
+    fullName: r.display_name || publicEmail(r.email) || r.phone,
+    displayName: r.display_name || publicEmail(r.email) || r.phone,
     role: r.role,
     assignedShift: r.assigned_shift,
     phone: r.phone,
@@ -1109,6 +1303,14 @@ function getUserDto(userId: string) {
   return mapUserRow(row);
 }
 
+function findPhoneOwner(phone: string, excludeId: string | null): string | null {
+  if (!phone) return null;
+  const row = getDb()
+    .prepare('SELECT id FROM users WHERE phone = ? AND id != ?')
+    .get(phone, excludeId ?? '') as { id: string } | undefined;
+  return row?.id ?? null;
+}
+
 function countActiveAdmins(db: ReturnType<typeof getDb>, excludeId: string): number {
   const row = db
     .prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'admin' AND active = 1 AND id != ?")
@@ -1117,6 +1319,8 @@ function countActiveAdmins(db: ReturnType<typeof getDb>, excludeId: string): num
 }
 
 interface UserFields {
+  /** bcrypt hash when the request sets a new password, else null (keep current). */
+  passwordHash: string | null;
   displayName: string;
   role: UserRole;
   assignedShift: AssignedShift;
@@ -1142,11 +1346,25 @@ function readUserFields(body: Record<string, unknown> | undefined, current: DbUs
     allowedIps = parsed.normalized;
   }
 
+  let phone = current?.phone || '';
+  if (b.phone !== undefined) {
+    const normalized = normalizePhone(b.phone);
+    if (normalized === null) return { error: 'Số điện thoại không hợp lệ (ví dụ: 0912345678).' };
+    phone = normalized;
+  }
+
+  let passwordHash: string | null = null;
+  if (typeof b.password === 'string' && b.password !== '') {
+    if (b.password.length < 8 || b.password.length > 128) return { error: 'Mật khẩu phải từ 8 đến 128 ký tự.' };
+    passwordHash = bcrypt.hashSync(b.password, 10);
+  }
+
   return {
+    passwordHash,
     displayName: name !== undefined ? name.trim().slice(0, 100) : current?.display_name || '',
     role: role ?? current?.role ?? 'guard',
     assignedShift: shift ?? current?.assigned_shift ?? 'both',
-    phone: typeof b.phone === 'string' ? b.phone.trim().slice(0, 30) : current?.phone || '',
+    phone,
     active: typeof b.active === 'boolean' ? b.active : current ? Boolean(current.active) : true,
     allowedIps,
   };
@@ -1169,6 +1387,12 @@ function applyUserUpdate(
       error: `Danh sách IP phải có IP hiện tại của bạn (${getClientIp(req)}), nếu không bạn sẽ tự khóa mình.`,
     };
   }
+  if (findPhoneOwner(fields.phone, existing.id)) {
+    return { error: `Số điện thoại ${fields.phone} đã thuộc tài khoản khác.` };
+  }
+  if (!fields.phone && isPlaceholderEmail(existing.email)) {
+    return { error: 'Tài khoản không có email nên phải giữ số điện thoại để đăng nhập.' };
+  }
   const losesAdmin = existing.role === 'admin' && existing.active && (fields.role !== 'admin' || !fields.active);
   if (losesAdmin && countActiveAdmins(db, existing.id) === 0) {
     return { error: 'Phải còn ít nhất một quản trị viên đang hoạt động.' };
@@ -1187,6 +1411,9 @@ function applyUserUpdate(
     new Date().toISOString(),
     existing.id,
   );
+  if (fields.passwordHash) {
+    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(fields.passwordHash, existing.id);
+  }
   return { user: getUserDto(existing.id) };
 }
 

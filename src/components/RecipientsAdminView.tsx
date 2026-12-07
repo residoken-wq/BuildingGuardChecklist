@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { Mail, Pencil, Plus, RefreshCw, Send, Shield, Trash2, UserCheck, Users } from 'lucide-react';
+import { History, Mail, Pencil, Plus, RefreshCw, Send, Shield, Trash2, UserCheck, Users } from 'lucide-react';
+import { ActivityLogModal } from './ActivityLogModal';
 import { useAuth } from '../context/AuthContext';
 import {
   deleteGuardRoster,
@@ -55,6 +56,8 @@ export function RecipientsAdminView({ recipients, roster, onRefresh }: Recipient
   const [accShift, setAccShift] = useState<AssignedShift>('morning');
   const [accIps, setAccIps] = useState('');
   const [accActive, setAccActive] = useState(true);
+  const [accPhone, setAccPhone] = useState('');
+  const [accPassword, setAccPassword] = useState('');
 
   // SMTP test & logs
   const [emailLogs, setEmailLogs] = useState<EmailLogEntry[]>([]);
@@ -96,6 +99,7 @@ export function RecipientsAdminView({ recipients, roster, onRefresh }: Recipient
   const [savingGuard, setSavingGuard] = useState(false);
 
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [historyUser, setHistoryUser] = useState<{ id: string; label: string } | null>(null);
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const handleAddRecipient = async (e: React.FormEvent) => {
@@ -170,6 +174,8 @@ export function RecipientsAdminView({ recipients, roster, onRefresh }: Recipient
     setAccShift('morning');
     setAccIps('');
     setAccActive(true);
+    setAccPhone('');
+    setAccPassword('');
   };
 
   const handleEditAccount = (g: GuardRosterEntry) => {
@@ -180,6 +186,8 @@ export function RecipientsAdminView({ recipients, roster, onRefresh }: Recipient
     setAccShift(g.assignedShift);
     setAccIps(g.allowedIps ?? '');
     setAccActive(g.active);
+    setAccPhone(g.phone ?? '');
+    setAccPassword('');
     setNotice(null);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -187,10 +195,20 @@ export function RecipientsAdminView({ recipients, roster, onRefresh }: Recipient
   const handleSaveAccount = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanEmail = accEmail.trim().toLowerCase();
-    if (!cleanEmail || !cleanEmail.includes('@') || !accName.trim()) {
-      setNotice({ type: 'err', text: 'Vui lòng nhập đầy đủ họ tên và email hợp lệ.' });
+    const cleanPhone = accPhone.trim();
+    if (!accName.trim() || (!editingId && !cleanEmail && !cleanPhone)) {
+      setNotice({ type: 'err', text: 'Vui lòng nhập họ tên và ít nhất email hoặc số điện thoại.' });
       return;
     }
+    if (cleanEmail && !cleanEmail.includes('@')) {
+      setNotice({ type: 'err', text: 'Email không hợp lệ.' });
+      return;
+    }
+    if (!editingId && !cleanEmail && accPassword.length < 8) {
+      setNotice({ type: 'err', text: 'Tài khoản chỉ có số điện thoại cần mật khẩu ban đầu (tối thiểu 8 ký tự).' });
+      return;
+    }
+    const who = cleanEmail || cleanPhone;
 
     setSavingGuard(true);
     setNotice(null);
@@ -202,8 +220,15 @@ export function RecipientsAdminView({ recipients, roster, onRefresh }: Recipient
           assignedShift: accShift,
           active: accActive,
           allowedIps: accIps,
+          phone: cleanPhone,
+          ...(accPassword ? { password: accPassword } : {}),
         });
-        setNotice({ type: 'ok', text: `Đã cập nhật tài khoản ${cleanEmail}.` });
+        setNotice({
+          type: 'ok',
+          text: accPassword
+            ? `Đã cập nhật tài khoản ${who} và đặt mật khẩu mới.`
+            : `Đã cập nhật tài khoản ${who}.`,
+        });
       } else {
         const created = await upsertGuardRoster({
           email: cleanEmail,
@@ -212,12 +237,16 @@ export function RecipientsAdminView({ recipients, roster, onRefresh }: Recipient
           assignedShift: accShift,
           active: true,
           allowedIps: accIps,
+          phone: cleanPhone,
+          ...(accPassword ? { password: accPassword } : {}),
         });
         setNotice({
           type: 'ok',
           text: created.inviteLink
-            ? `Đã tạo ${labelRole(accRole).toLowerCase()} ${cleanEmail} và gửi email mời đặt mật khẩu.`
-            : `Email ${cleanEmail} đã có tài khoản — đã cập nhật thông tin.`,
+            ? `Đã tạo ${labelRole(accRole).toLowerCase()} ${who} và gửi email mời đặt mật khẩu.`
+            : accPassword
+              ? `Đã tạo ${labelRole(accRole).toLowerCase()} ${who}. Báo cho người dùng đăng nhập bằng ${cleanPhone ? 'số điện thoại' : 'email'} và mật khẩu vừa đặt.`
+              : `Email ${cleanEmail} đã có tài khoản — đã cập nhật thông tin.`,
         });
       }
       resetAccountForm();
@@ -543,19 +572,18 @@ export function RecipientsAdminView({ recipients, roster, onRefresh }: Recipient
               <p className="text-xs text-slate-500 leading-relaxed">
                 {editingId
                   ? 'Email không đổi được. Để trống danh sách IP nếu cho phép truy cập từ mọi nơi.'
-                  : 'Hệ thống gửi email mời đặt mật khẩu (hạn 72 giờ) tới địa chỉ này.'}
+                  : 'Cần email hoặc số điện thoại. Có email + để trống mật khẩu: hệ thống gửi email mời. Chỉ có số điện thoại: đặt mật khẩu ban đầu rồi báo cho bảo vệ.'}
               </p>
             </div>
 
             <div className="space-y-3 text-xs">
               <div className="space-y-1">
                 <label htmlFor="acc-email" className="block font-medium text-slate-700">
-                  Email đăng nhập *
+                  Email {editingId ? '' : '(không bắt buộc nếu có SĐT)'}
                 </label>
                 <input
                   id="acc-email"
                   type="email"
-                  required
                   disabled={Boolean(editingId)}
                   value={accEmail}
                   onChange={(e) => setAccEmail(e.target.value)}
@@ -578,6 +606,41 @@ export function RecipientsAdminView({ recipients, roster, onRefresh }: Recipient
                   className="w-full min-h-[40px] px-3 py-2 text-base sm:text-sm text-slate-900 bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
                 />
               </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label htmlFor="acc-phone" className="block font-medium text-slate-700">
+                    Số điện thoại
+                  </label>
+                  <input
+                    id="acc-phone"
+                    type="tel"
+                    inputMode="tel"
+                    autoComplete="off"
+                    value={accPhone}
+                    onChange={(e) => setAccPhone(e.target.value)}
+                    placeholder="0912345678"
+                    className="w-full min-h-[40px] px-3 py-2 text-base sm:text-sm text-slate-900 bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor="acc-password" className="block font-medium text-slate-700">
+                    {editingId ? 'Đặt mật khẩu mới' : 'Mật khẩu ban đầu'}
+                  </label>
+                  <input
+                    id="acc-password"
+                    type="password"
+                    autoComplete="new-password"
+                    value={accPassword}
+                    onChange={(e) => setAccPassword(e.target.value)}
+                    placeholder={editingId ? 'Để trống = giữ nguyên' : 'Tối thiểu 8 ký tự'}
+                    className="w-full min-h-[40px] px-3 py-2 text-base sm:text-sm text-slate-900 bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  />
+                </div>
+              </div>
+              <p className="-mt-1 text-[11px] text-slate-500 leading-relaxed">
+                Bảo vệ đăng nhập bằng số điện thoại + mật khẩu (không cần OTP). Quên mật khẩu: quản trị viên đặt mật khẩu mới ở đây.
+              </p>
 
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
@@ -666,7 +729,7 @@ export function RecipientsAdminView({ recipients, roster, onRefresh }: Recipient
                 className="flex-1 min-h-[44px] px-4 py-2.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
               >
                 <UserCheck className="w-4 h-4" />
-                {savingGuard ? 'Đang lưu...' : editingId ? 'Lưu thay đổi' : 'Thêm & gửi email mời'}
+                {savingGuard ? 'Đang lưu...' : editingId ? 'Lưu thay đổi' : accPassword || !accEmail.trim() ? 'Tạo tài khoản' : 'Thêm & gửi email mời'}
               </button>
               {editingId && (
                 <button
@@ -710,7 +773,8 @@ export function RecipientsAdminView({ recipients, roster, onRefresh }: Recipient
                             {g.fullName}
                             {g.rosterId === user?.uid && <span className="ml-1.5 text-[11px] font-normal text-slate-500">(bạn)</span>}
                           </p>
-                          <p className="text-slate-500 font-mono text-[11px]">{g.email}</p>
+                          {g.email && <p className="text-slate-500 font-mono text-[11px]">{g.email}</p>}
+                          {g.phone && <p className="text-slate-500 font-mono text-[11px]">☎ {g.phone}</p>}
                           {!g.active && <p className="text-[11px] text-red-700">Đã khóa</p>}
                           {g.active && g.hasPassword === false && (
                             <p className="text-[11px] text-amber-700">Chưa kích hoạt (chưa đặt mật khẩu)</p>
@@ -774,7 +838,17 @@ export function RecipientsAdminView({ recipients, roster, onRefresh }: Recipient
                                 <Pencil className="w-3.5 h-3.5" />
                                 Sửa
                               </button>
-                              {g.hasPassword === false && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setHistoryUser({ id: g.rosterId, label: g.fullName || g.email || g.phone || '' })
+                                }
+                                className="inline-flex items-center gap-1 text-slate-700 hover:underline cursor-pointer"
+                              >
+                                <History className="w-3.5 h-3.5" />
+                                Lịch sử
+                              </button>
+                              {g.hasPassword === false && g.email && (
                                 <button
                                   type="button"
                                   onClick={() => handleResendInvite(g)}
@@ -890,6 +964,14 @@ export function RecipientsAdminView({ recipients, roster, onRefresh }: Recipient
           </div>
         )}
       </div>
+
+      {historyUser && (
+        <ActivityLogModal
+          userId={historyUser.id}
+          userLabel={historyUser.label}
+          onClose={() => setHistoryUser(null)}
+        />
+      )}
     </div>
   );
 }
