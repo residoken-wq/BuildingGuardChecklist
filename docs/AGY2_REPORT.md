@@ -22,6 +22,17 @@
   - `npm run build`: pass (`dist/` và `dist-server/index.js`).
   - Chạy `node dist-server/index.js`: `GET /api/health` trả `{"ok":true}`, `GET /` trả HTTP 200.
 
+### T2 — Database SQLite
+- **Đã làm:**
+  - Cài `better-sqlite3` và `@types/better-sqlite3`.
+  - Tạo migration SQL [server/migrations/001_init.sql](file:///server/migrations/001_init.sql) với 8 bảng: `users` (gộp `guardRoster` bằng `role='guard'` + `assigned_shift`), `password_tokens`, `shift_reports` (kèm index `date`, `guard_uid`, `UNIQUE(date, shift_type, guard_uid)`), `incident_photos`, `report_recipients`, `export_config` (1 dòng mặc định), `export_history`, `email_log`.
+  - Tạo [server/db.ts](file:///server/db.ts): chạy migration lúc khởi động (`schema_migrations`), bật `WAL` và `foreign_keys`, khởi tạo dòng mặc định `export_config`, và `bootstrapAdmin()` tự tạo user admin từ `ADMIN_EMAIL` + sinh invite token (72h) in link ra log (sẽ nối với SMTP ở T5).
+  - Gọi `initDb()` và `bootstrapAdmin()` trong [server/index.ts](file:///server/index.ts).
+- **Kiểm chứng:**
+  - `npm run lint` (`tsc --noEmit`): pass.
+  - `npm run build`: pass.
+  - Chạy `node dist-server/index.js` với `DB_PATH=:memory:` và `ADMIN_EMAIL=admin@example.com`: migration chạy thành công, log `[bootstrap] Admin account created for admin@example.com. Set password link: ...`, `GET /api/health` trả `{"ok":true}`.
+
 ---
 
 ## Câu hỏi cho owner

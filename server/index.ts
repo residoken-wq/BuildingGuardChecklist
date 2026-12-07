@@ -3,6 +3,7 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { bootstrapAdmin, initDb } from './db';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -33,6 +34,8 @@ export function createApp() {
 const port = Number(process.env.PORT || 3001);
 
 if (process.env.NODE_ENV !== 'test') {
+  const db = initDb();
+  bootstrapAdmin(db);
   const app = createApp();
   app.listen(port, '0.0.0.0', () => {
     console.log(`Server listening on http://0.0.0.0:${port}`);
