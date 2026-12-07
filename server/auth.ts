@@ -4,6 +4,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import rateLimit from 'express-rate-limit';
 import jwt from 'jsonwebtoken';
 import { createPasswordToken, getDb, hashToken } from './db';
+import { getClientIp, isAllowListEnforced, isIpAllowed } from './ipAllow';
 import { isSmtpConfigured, sendResetPasswordEmail } from './mail';
 import type { AssignedShift, ReportRecipient, UserProfile, UserRole } from '../src/types';
 
@@ -26,6 +27,8 @@ declare global {
   namespace Express {
     interface Request {
       authUser?: AuthContextPayload;
+      /** Set when a valid session was rejected because the client IP is not in the user's allowlist. */
+      authBlockedIp?: string;
     }
   }
 }
@@ -153,7 +156,13 @@ export function attachAuth(req: Request, _res: Response, next: NextFunction): vo
     if (decoded?.sub) {
       const payload = hydrateAuthPayload(decoded.sub);
       if (payload) {
-        req.authUser = payload;
+        // The allowlist is re-checked on every request, so tightening it applies to open sessions too.
+        const ip = getClientIp(req);
+        if (ipAllowedForUser(payload.user.uid, ip)) {
+          req.authUser = payload;
+        } else {
+          req.authBlockedIp = ip;
+        }
       }
     }
   } catch {
@@ -162,9 +171,29 @@ export function attachAuth(req: Request, _res: Response, next: NextFunction): vo
   next();
 }
 
+export function ipAllowedForUser(userId: string, ip: string): boolean {
+  if (!isAllowListEnforced()) return true;
+  const row = getDb().prepare('SELECT allowed_ips FROM users WHERE id = ?').get(userId) as
+    | { allowed_ips: string }
+    | undefined;
+  return isIpAllowed(row?.allowed_ips || '', ip);
+}
+
+function ipBlockedMessage(ip: string): string {
+  return `Tài khoản này không được phép truy cập từ địa chỉ IP ${ip}. Liên hệ quản trị viên.`;
+}
+
+function rejectUnauthenticated(req: Request, res: Response): void {
+  if (req.authBlockedIp) {
+    res.status(403).json({ error: ipBlockedMessage(req.authBlockedIp), code: 'ip_not_allowed' });
+    return;
+  }
+  res.status(401).json({ error: 'Vui lòng đăng nhập để tiếp tục.' });
+}
+
 export function requireAuth(req: Request, res: Response, next: NextFunction): void {
   if (!req.authUser) {
-    res.status(401).json({ error: 'Vui lòng đăng nhập để tiếp tục.' });
+    rejectUnauthenticated(req, res);
     return;
   }
   next();
@@ -173,7 +202,7 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
 export function requireRole(...roles: UserRole[]) {
   return (req: Request, res: Response, next: NextFunction): void => {
     if (!req.authUser) {
-      res.status(401).json({ error: 'Vui lòng đăng nhập để tiếp tục.' });
+      rejectUnauthenticated(req, res);
       return;
     }
     if (!roles.includes(req.authUser.role)) {
@@ -229,8 +258,19 @@ export function createAuthRouter() {
       return;
     }
 
+    const ip = getClientIp(req);
+    if (!ipAllowedForUser(row.id, ip)) {
+      res.status(403).json({ error: ipBlockedMessage(ip), code: 'ip_not_allowed' });
+      return;
+    }
+
+    db.prepare('UPDATE users SET last_login_at = ?, last_login_ip = ? WHERE id = ?').run(
+      new Date().toISOString(),
+      ip,
+      row.id,
+    );
     setSessionCookie(req, res, row.id);
-    res.json(payload);
+    res.json({ ...payload, clientIp: ip });
   });
 
   router.post('/logout', (_req, res) => {
@@ -239,7 +279,7 @@ export function createAuthRouter() {
   });
 
   router.get('/me', requireAuth, (req, res) => {
-    res.json(req.authUser);
+    res.json({ ...req.authUser, clientIp: getClientIp(req) });
   });
 
   router.post('/forgot', authLimiter, (req, res) => {
@@ -311,7 +351,10 @@ export function createAuthRouter() {
     });
     tx();
 
-    const payload = hydrateAuthPayload(tokenRow.user_id);
+    // Password is saved either way; only open a session from an allowed IP.
+    const payload = ipAllowedForUser(tokenRow.user_id, getClientIp(req))
+      ? hydrateAuthPayload(tokenRow.user_id)
+      : null;
     if (payload) {
       setSessionCookie(req, res, tokenRow.user_id);
     }

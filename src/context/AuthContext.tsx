@@ -13,6 +13,8 @@ interface AuthSessionResponse {
   profile: UserProfile;
   recipientAccess: ReportRecipient | null;
   assignedShift: AssignedShift;
+  /** Client IP as seen by the server (helps admins fill in IP allowlists). */
+  clientIp?: string;
 }
 
 interface AuthContextValue {
@@ -23,6 +25,7 @@ interface AuthContextValue {
   recipientAccess: ReportRecipient | null;
   assignedShift: AssignedShift;
   authError: string | null;
+  clientIp: string;
   login: (email: string, password: string) => Promise<boolean>;
   logout: () => Promise<void>;
   requestPasswordReset: (email: string) => Promise<string>;
@@ -40,6 +43,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [recipientAccess, setRecipientAccess] = useState<ReportRecipient | null>(null);
   const [assignedShift, setAssignedShift] = useState<AssignedShift>('both');
   const [authError, setAuthError] = useState<string | null>(null);
+  const [clientIp, setClientIp] = useState('');
 
   const applySession = useCallback((data: AuthSessionResponse | null) => {
     if (!data) {
@@ -48,6 +52,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setRole('guard');
       setRecipientAccess(null);
       setAssignedShift('both');
+      setClientIp('');
       return;
     }
     setUser(data.user);
@@ -55,12 +60,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setProfile(data.profile);
     setRecipientAccess(data.recipientAccess);
     setAssignedShift(data.assignedShift);
+    setClientIp(data.clientIp || '');
   }, []);
 
   const refreshProfile = useCallback(async () => {
     try {
       const res = await fetch('/api/auth/me', { credentials: 'include' });
       if (!res.ok) {
+        // 403 = session is valid but this IP is not in the account's allowlist: tell the user why.
+        if (res.status === 403) {
+          const err = (await res.json().catch(() => ({}))) as { error?: string };
+          if (err.error) setAuthError(err.error);
+        }
         applySession(null);
         return;
       }
@@ -156,6 +167,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         recipientAccess,
         assignedShift,
         authError,
+        clientIp,
         login,
         logout,
         requestPasswordReset,

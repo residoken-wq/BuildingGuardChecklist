@@ -71,12 +71,20 @@ export interface ReportRecipient {
   updatedAt?: unknown;
 }
 
+/** A user account (guard, admin or recipient) as returned by GET /api/users. */
 export interface GuardRosterEntry {
   rosterId: string;
   email: string;
   fullName: string;
   assignedShift: AssignedShift;
   active: boolean;
+  role?: UserRole;
+  /** Comma-separated IPs / CIDR ranges allowed to use this account; '' = any IP. */
+  allowedIps?: string;
+  lastLoginAt?: string;
+  lastLoginIp?: string;
+  /** false = invite not accepted yet (no password set). */
+  hasPassword?: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
 }

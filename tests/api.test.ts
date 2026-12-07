@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createEmptyItems } from '../src/constants/checklist';
 import { bootstrapAdmin, closeDb, initDb } from '../server/db';
 import { createApp } from '../server/index';
+import { isIpAllowed, parseAllowList } from '../server/ipAllow';
 
 describe('BuildingGuardChecklist API & RBAC', () => {
   const app = createApp();
@@ -200,5 +201,120 @@ describe('BuildingGuardChecklist API & RBAC', () => {
     const adminList = await request(app).get('/api/reports').set('Cookie', adminCookie);
     expect(adminList.status).toBe(200);
     expect(adminList.body.length).toBeGreaterThanOrEqual(2);
+  });
+
+  async function userIdByEmail(email: string): Promise<string> {
+    const res = await request(app).get('/api/users').set('Cookie', adminCookie);
+    return (res.body as { id: string; email: string }[]).find((u) => u.email === email)!.id;
+  }
+
+  it('parses IP allowlists (IPv4, IPv6, CIDR, mapped addresses)', () => {
+    const parsed = parseAllowList('10.0.0.0/24, 2001:db8::/32\n203.0.113.7 ; 10.0.0.0/24');
+    expect(parsed.invalid).toEqual([]);
+    expect(parsed.entries).toEqual(['10.0.0.0/24', '2001:db8::/32', '203.0.113.7']);
+    expect(parseAllowList('10.0.0.300, abc, 10.0.0.0/33').invalid).toHaveLength(3);
+    expect(isIpAllowed('', '1.2.3.4')).toBe(true);
+    expect(isIpAllowed(parsed.normalized, '::ffff:10.0.0.42')).toBe(true);
+    expect(isIpAllowed(parsed.normalized, '2001:db8:1::5')).toBe(true);
+    expect(isIpAllowed(parsed.normalized, '10.0.1.1')).toBe(false);
+  });
+
+  it('per-user IP allowlist blocks login and open sessions from other IPs', async () => {
+    const guard2Id = await userIdByEmail('test02@example.com');
+
+    const bad = await request(app)
+      .patch(`/api/users/${guard2Id}`)
+      .set('Cookie', adminCookie)
+      .send({ allowedIps: '10.0.0.0/24, not-an-ip' });
+    expect(bad.status).toBe(400);
+
+    const set = await request(app)
+      .patch(`/api/users/${guard2Id}`)
+      .set('Cookie', adminCookie)
+      .send({ allowedIps: '10.0.0.0/24' });
+    expect(set.status).toBe(200);
+    expect(set.body.allowedIps).toBe('10.0.0.0/24');
+    expect(set.body.role).toBe('guard');
+
+    const inside = await request(app).get('/api/auth/me').set('Cookie', guard2Cookie).set('X-Forwarded-For', '10.0.0.5');
+    expect(inside.status).toBe(200);
+    expect(inside.body.clientIp).toBe('10.0.0.5');
+
+    const outside = await request(app).get('/api/reports').set('Cookie', guard2Cookie).set('X-Forwarded-For', '203.0.113.9');
+    expect(outside.status).toBe(403);
+    expect(outside.body.code).toBe('ip_not_allowed');
+
+    const loginOutside = await request(app)
+      .post('/api/auth/login')
+      .set('X-Forwarded-For', '203.0.113.9')
+      .send({ email: 'test02@example.com', password: 'GuardPassword123!' });
+    expect(loginOutside.status).toBe(403);
+
+    const loginInside = await request(app)
+      .post('/api/auth/login')
+      .set('X-Forwarded-For', '10.0.0.9')
+      .send({ email: 'test02@example.com', password: 'GuardPassword123!' });
+    expect(loginInside.status).toBe(200);
+    const listed = await request(app).get('/api/users').set('Cookie', adminCookie);
+    const g2 = (listed.body as { email: string; lastLoginIp: string }[]).find((u) => u.email === 'test02@example.com')!;
+    expect(g2.lastLoginIp).toBe('10.0.0.9');
+
+    // Clearing the list allows any IP again
+    await request(app).patch(`/api/users/${guard2Id}`).set('Cookie', adminCookie).send({ allowedIps: '' });
+    const again = await request(app).get('/api/auth/me').set('Cookie', guard2Cookie).set('X-Forwarded-For', '203.0.113.9');
+    expect(again.status).toBe(200);
+  });
+
+  it('admin cannot lock themselves out or demote themselves', async () => {
+    const adminId = await userIdByEmail('admin@example.com');
+    const lockout = await request(app)
+      .patch(`/api/users/${adminId}`)
+      .set('Cookie', adminCookie)
+      .send({ allowedIps: '10.9.9.9' });
+    expect(lockout.status).toBe(400);
+
+    const demote = await request(app).patch(`/api/users/${adminId}`).set('Cookie', adminCookie).send({ role: 'guard' });
+    expect(demote.status).toBe(400);
+
+    const deactivate = await request(app).patch(`/api/users/${adminId}`).set('Cookie', adminCookie).send({ active: false });
+    expect(deactivate.status).toBe(400);
+  });
+
+  it('admin can add another admin; saving a shift for that email keeps the admin role', async () => {
+    const created = await request(app)
+      .post('/api/users')
+      .set('Cookie', adminCookie)
+      .send({ email: 'admin02@example.com', fullName: 'Quản trị Test 02', role: 'admin' });
+    expect(created.status).toBe(201);
+    expect(created.body.role).toBe('admin');
+    expect(created.body.hasPassword).toBe(false);
+    expect(created.body.inviteLink).toContain('/set-password?token=');
+
+    // Legacy upsert without a role (e.g. the shift form) must not demote the admin
+    const upsert = await request(app)
+      .post('/api/users')
+      .set('Cookie', adminCookie)
+      .send({ email: 'admin02@example.com', fullName: 'Quản trị Test 02', assignedShift: 'evening' });
+    expect(upsert.status).toBe(200);
+    expect(upsert.body.role).toBe('admin');
+
+    const admin2Token = new URL(created.body.inviteLink).searchParams.get('token')!;
+    const admin2Set = await request(app)
+      .post('/api/auth/set-password')
+      .send({ token: admin2Token, password: 'Admin2Password123!' });
+    expect(admin2Set.body.session.role).toBe('admin');
+    const admin2Cookie = admin2Set.headers['set-cookie'][0];
+    expect((await request(app).get('/api/users').set('Cookie', admin2Cookie)).status).toBe(200);
+
+    const resend = await request(app).post(`/api/users/${created.body.id}/invite`).set('Cookie', adminCookie);
+    expect(resend.status).toBe(200);
+
+    // With two admins, one can be demoted; the remaining one is then the last admin
+    const demoted = await request(app)
+      .patch(`/api/users/${created.body.id}`)
+      .set('Cookie', adminCookie)
+      .send({ role: 'recipient' });
+    expect(demoted.status).toBe(200);
+    expect((await request(app).get('/api/users').set('Cookie', admin2Cookie)).status).toBe(403);
   });
 });
