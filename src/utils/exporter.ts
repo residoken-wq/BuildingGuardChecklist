@@ -11,26 +11,90 @@ function triggerDownload(url: string, filename: string) {
   document.body.removeChild(link);
 }
 
-export async function exportElementToPng(element: HTMLElement, filenameBase: string): Promise<void> {
-  const { toPng } = await import('html-to-image');
-  const dataUrl = await toPng(element, {
-    pixelRatio: 2,
-    backgroundColor: '#ffffff',
-    cacheBust: true,
+/** Incident photos inside the sheet are downscaled to this size (px, longest side) before capture. */
+const PHOTO_MAX_PX = 1000;
+/** JPEG quality for PDF pages: text stays sharp, file is ~5-10x smaller than PNG. */
+const PDF_JPEG_QUALITY = 0.8;
+const CAPTURE_PIXEL_RATIO = 2;
+
+function loadImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error('Không thể tải hình ảnh.'));
+    image.src = src;
   });
+}
+
+/** Fetches a (cookie-protected) photo and returns a downscaled JPEG data URL. */
+async function photoToCompactDataUrl(src: string): Promise<string> {
+  const res = await fetch(src, { credentials: 'include', cache: 'no-store' });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const blobUrl = URL.createObjectURL(await res.blob());
+  try {
+    const img = await loadImage(blobUrl);
+    const scale = Math.min(1, PHOTO_MAX_PX / Math.max(img.naturalWidth, img.naturalHeight));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('canvas');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/jpeg', 0.82);
+  } finally {
+    URL.revokeObjectURL(blobUrl);
+  }
+}
+
+/**
+ * html-to-image re-downloads <img> sources on its own and silently leaves them blank when that
+ * fails (e.g. photos behind the session cookie). Inline every photo as a compact data URL first,
+ * wait until it is decoded, and return a function that restores the original sources.
+ */
+async function inlineImages(element: HTMLElement): Promise<() => void> {
+  const imgs = Array.from(element.querySelectorAll('img')).filter(
+    (img) => img.getAttribute('src') && !img.getAttribute('src')!.startsWith('data:'),
+  );
+  const originals = imgs.map((img) => img.getAttribute('src')!);
+  await Promise.all(
+    imgs.map(async (img, i) => {
+      try {
+        img.loading = 'eager';
+        img.src = await photoToCompactDataUrl(originals[i]);
+        await img.decode().catch(() => undefined);
+      } catch (err) {
+        console.warn('[export] Could not inline image', originals[i], err);
+      }
+    }),
+  );
+  return () => imgs.forEach((img, i) => img.setAttribute('src', originals[i]));
+}
+
+/** Renders the element to a JPEG/PNG data URL with photos inlined. */
+async function captureElement(element: HTMLElement, type: 'png' | 'jpeg'): Promise<string> {
+  const { toPng, toJpeg } = await import('html-to-image');
+  const restore = await inlineImages(element);
+  try {
+    const opts = { pixelRatio: CAPTURE_PIXEL_RATIO, backgroundColor: '#ffffff' };
+    // Safari/WebKit often paints <img> inside the SVG foreignObject only from the second render on.
+    await toJpeg(element, { ...opts, pixelRatio: 0.25 }).catch(() => undefined);
+    return type === 'png' ? await toPng(element, opts) : await toJpeg(element, { ...opts, quality: 0.95 });
+  } finally {
+    restore();
+  }
+}
+
+export async function exportElementToPng(element: HTMLElement, filenameBase: string): Promise<void> {
+  const dataUrl = await captureElement(element, 'png');
   triggerDownload(dataUrl, `${filenameBase}.png`);
 }
 
 async function buildPdfDoc(element: HTMLElement) {
-  const [{ toPng }, { jsPDF }] = await Promise.all([
-    import('html-to-image'),
-    import('jspdf'),
-  ]);
-  const dataUrl = await toPng(element, {
-    pixelRatio: 2,
-    backgroundColor: '#ffffff',
-    cacheBust: true,
-  });
+  const { jsPDF } = await import('jspdf');
+  // High-quality JPEG as the intermediate; each PDF page is re-encoded at PDF_JPEG_QUALITY below.
+  const dataUrl = await captureElement(element, 'jpeg');
 
   const img = await new Promise<HTMLImageElement>((resolve, reject) => {
     const image = new Image();
@@ -39,7 +103,7 @@ async function buildPdfDoc(element: HTMLElement) {
     image.src = dataUrl;
   });
 
-  const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true });
   const pageWidth = pdf.internal.pageSize.getWidth();
   const pageHeight = pdf.internal.pageSize.getHeight();
   const margin = 10;
@@ -49,7 +113,13 @@ async function buildPdfDoc(element: HTMLElement) {
   const imgHeightMm = (img.height * usableWidth) / img.width;
 
   if (imgHeightMm <= usableHeight) {
-    pdf.addImage(dataUrl, 'PNG', margin, margin, usableWidth, imgHeightMm);
+    const canvas = document.createElement('canvas');
+    canvas.width = img.width;
+    canvas.height = img.height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Trình duyệt không hỗ trợ canvas.');
+    ctx.drawImage(img, 0, 0);
+    pdf.addImage(canvas.toDataURL('image/jpeg', PDF_JPEG_QUALITY), 'JPEG', margin, margin, usableWidth, imgHeightMm, undefined, 'FAST');
   } else {
     // Slice cleanly across multiple A4 pages using an offscreen canvas
     const pxPerMm = img.width / usableWidth;
@@ -67,10 +137,10 @@ async function buildPdfDoc(element: HTMLElement) {
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         ctx.drawImage(img, 0, offsetY, img.width, sliceHeight, 0, 0, img.width, sliceHeight);
-        const sliceUrl = canvas.toDataURL('image/png');
+        const sliceUrl = canvas.toDataURL('image/jpeg', PDF_JPEG_QUALITY);
         if (pageNum > 0) pdf.addPage();
         const sliceHeightMm = sliceHeight / pxPerMm;
-        pdf.addImage(sliceUrl, 'PNG', margin, margin, usableWidth, sliceHeightMm);
+        pdf.addImage(sliceUrl, 'JPEG', margin, margin, usableWidth, sliceHeightMm, undefined, 'FAST');
       }
       offsetY += sliceHeight;
       pageNum++;

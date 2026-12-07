@@ -85,9 +85,11 @@ export default function App() {
     setShiftConfigVersion((v) => v + 1);
   }, []);
 
-  // Sync default landing tab when role resolves after sign-in
+  // Sync default landing tab when role resolves after sign-in (role starts as 'guard' before login)
   useEffect(() => {
-    if (role === 'recipient' && (activeTab === 'recipients' || activeTab === 'shifts' || activeTab === 'checklist')) {
+    if (role === 'admin') {
+      setActiveTab('dashboard');
+    } else if (role === 'recipient' && (activeTab === 'recipients' || activeTab === 'shifts' || activeTab === 'checklist')) {
       setActiveTab('dashboard');
     } else if (role === 'guard' && activeTab !== 'checklist') {
       setActiveTab('checklist');
