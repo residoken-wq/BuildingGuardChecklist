@@ -102,7 +102,7 @@ export function AuthGate() {
             </div>
           </div>
 
-          <div className="lg:col-span-5 flex flex-col justify-center">
+          <div className="lg:col-span-5 flex flex-col justify-center order-first lg:order-none">
             <div className="bg-white border border-slate-200 rounded-xl p-6 sm:p-7 space-y-5">
               <div className="space-y-2">
                 <div className="w-10 h-10 rounded-lg bg-slate-900 text-white flex items-center justify-center">
@@ -117,7 +117,7 @@ export function AuthGate() {
                 </h2>
                 <p className="text-sm text-slate-600 leading-relaxed">
                   {mode === 'login'
-                    ? 'Sử dụng email và mật khẩu được cấp bởi Quản trị viên.'
+                    ? 'Bảo vệ đăng nhập bằng số điện thoại, quản lý đăng nhập bằng email, với mật khẩu do Quản trị viên cấp.'
                     : 'Nhập email tài khoản để nhận liên kết đặt lại mật khẩu. Tài khoản đăng nhập bằng số điện thoại: liên hệ quản trị viên để được đặt lại mật khẩu.'}
                 </p>
               </div>
