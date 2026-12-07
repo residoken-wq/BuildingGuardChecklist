@@ -612,11 +612,11 @@ describe('BuildingGuardChecklist API & RBAC', () => {
       .set('Cookie', adminCookie)
       .send({ date: tomorrow, shiftType: 'morning', items });
     expect(admin.status).toBe(400);
-    // Today is fine (own report id: earlier tests already submitted today's morning report)
+    // Today is fine (admin account: guard 1 already has today's reports from earlier tests)
     const today = todayInVietnam();
     const ok = await request(app)
-      .put(`/api/reports/${today}_morning_${guard1Uid}_today-check/draft`)
-      .set('Cookie', guard1Cookie)
+      .put(`/api/reports/${today}_morning_admin-check/draft`)
+      .set('Cookie', adminCookie)
       .send({ date: today, shiftType: 'morning', items });
     expect([ok.status, ok.body.error]).toEqual([200, undefined]);
   });
