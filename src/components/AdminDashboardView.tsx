@@ -580,7 +580,7 @@ export function AdminDashboardView({
                       {r.guardName}
                     </td>
                     <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
-                      {r.completedCount}/8
+                      {r.completedCount}/{r.items.length}
                     </td>
                     <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
                       {r.submittedAt ? formatTimeHM(r.submittedAt) : 'Nháp'}

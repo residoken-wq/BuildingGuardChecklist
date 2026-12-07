@@ -12,7 +12,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { SHIFT_DEFINITIONS } from '../constants/checklist';
+import { itemNumber, reportItemRows, SHIFT_DEFINITIONS } from '../constants/checklist';
 import {
   adminDeleteReport,
   adminUpdateReportFollowup,
@@ -169,7 +169,7 @@ export function ReportDetailModal({
     setNotice(null);
     try {
       const subject = `[Checklist Bảo vệ] ${formatDateVN(report.date)} - ${labelShiftShort(report.shiftType)} (${
-        report.issueCount > 0 ? `${report.issueCount} bất thường` : 'Đạt 8/8'
+        report.issueCount > 0 ? `${report.issueCount} bất thường` : `Đạt ${report.items.length}/${report.items.length}`
       })`;
       const bodyText = buildSingleReportSummaryText(report, exportConfig.buildingName);
       const pdfBase64 = sheetRef.current
@@ -276,14 +276,14 @@ export function ReportDetailModal({
 
           <div className="text-xs font-medium">
             {report.status !== 'submitted' ? (
-              <span className="text-slate-600">Đang kiểm tra ({report.completedCount}/8)</span>
+              <span className="text-slate-600">Đang kiểm tra ({report.completedCount}/{report.items.length})</span>
             ) : report.issueCount > 0 ? (
               <span className="text-red-700">
                 {report.issueCount} bất thường · {report.incidentResolved ? 'Đã xử lý' : 'Chưa xử lý'}
               </span>
             ) : (
               <span className="text-emerald-700">
-                Đạt 8/8 · {report.onTime ? 'Đúng hạn' : 'Trễ hạn'}
+                Đạt {report.items.length}/{report.items.length} · {report.onTime ? 'Đúng hạn' : 'Trễ hạn'}
               </span>
             )}
           </div>
@@ -310,13 +310,12 @@ export function ReportDetailModal({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {meta.items.map((tpl) => {
-                    const rec = report.items.find((i) => i.itemIndex === tpl.itemIndex);
+                  {reportItemRows(report).map(({ tpl, rec }, pos) => {
                     const itemPhotos = photos.filter((p) => p.itemIndex === tpl.itemIndex);
                     return (
                       <tr key={tpl.itemIndex} className="align-top">
                         <td className="py-3 px-3 text-center font-mono text-slate-400">
-                          {String(tpl.itemIndex).padStart(2, '0')}
+                          {String(pos + 1).padStart(2, '0')}
                         </td>
                         <td className="py-3 px-3 space-y-2">
                           <p className="text-slate-900 leading-relaxed">{tpl.title}</p>
@@ -337,7 +336,7 @@ export function ReportDetailModal({
                                 >
                                   <img
                                     src={p.dataUrl}
-                                    alt={`Ảnh sự cố mục ${tpl.itemIndex}`}
+                                    alt={`Ảnh sự cố mục ${pos + 1}`}
                                     className="w-full h-full object-cover group-hover:scale-105 transition-transform"
                                   />
                                 </button>
@@ -482,7 +481,7 @@ export function ReportDetailModal({
             >
               <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between text-xs">
                 <span className="font-semibold text-slate-900">
-                  Mục {lightbox.itemIndex} · Chụp lúc <span className="font-mono">{formatTimeHMS(lightbox.capturedAt)}</span>
+                  Mục {itemNumber(report, lightbox.itemIndex)} · Chụp lúc <span className="font-mono">{formatTimeHMS(lightbox.capturedAt)}</span>
                 </span>
                 <button
                   type="button"

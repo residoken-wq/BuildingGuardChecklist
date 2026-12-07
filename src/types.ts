@@ -19,6 +19,8 @@ export interface ChecklistTemplateItem {
 
 export interface ChecklistItemRecord {
   itemIndex: number;
+  /** Item title at the time of the report (templates are editable by admins). */
+  title?: string;
   status: ItemStatus;
   completedAt: string; // ISO string or ''
   note: string;

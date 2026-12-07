@@ -83,7 +83,7 @@ export function AuthGate() {
                   {SHIFT_DEFINITIONS.morning.fullTitle}
                 </p>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  {SHIFT_DEFINITIONS.morning.scheduleRule} · 8 hạng mục kiểm tra sân thượng đến tầng hầm B1.
+                  {SHIFT_DEFINITIONS.morning.scheduleRule} · kiểm tra từ sân thượng đến tầng hầm B1.
                 </p>
               </div>
 
@@ -96,7 +96,7 @@ export function AuthGate() {
                   {SHIFT_DEFINITIONS.evening.fullTitle}
                 </p>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  {SHIFT_DEFINITIONS.evening.scheduleRule} · 8 hạng mục tắt điện, khóa phòng, niêm phong & hầm B1.
+                  {SHIFT_DEFINITIONS.evening.scheduleRule} · tắt điện, khóa phòng, niêm phong & hầm B1.
                 </p>
               </div>
             </div>

@@ -1,5 +1,5 @@
 import React from 'react';
-import { SHIFT_DEFINITIONS } from '../constants/checklist';
+import { itemNumber, reportItemRows, reportItemTitle, SHIFT_DEFINITIONS } from '../constants/checklist';
 import type { IncidentPhoto, PeriodType, ShiftReport } from '../types';
 import { formatDateVN, formatTimeHM, formatTimeHMS, labelShiftShort } from '../utils/format';
 
@@ -47,7 +47,7 @@ export const SingleReportPrintSheet = React.forwardRef<HTMLDivElement, SingleShe
             </p>
             <p className="text-slate-600">
               Kết quả:{' '}
-              <span className="font-semibold text-emerald-700">{report.okCount}/8 Đạt</span>
+              <span className="font-semibold text-emerald-700">{report.okCount}/{report.items.length} Đạt</span>
               {report.issueCount > 0 && (
                 <span className="font-semibold text-red-700"> · {report.issueCount} Bất thường</span>
               )}
@@ -67,8 +67,7 @@ export const SingleReportPrintSheet = React.forwardRef<HTMLDivElement, SingleShe
             </tr>
           </thead>
           <tbody>
-            {meta.items.map((tpl) => {
-              const rec = report.items.find((i) => i.itemIndex === tpl.itemIndex);
+            {reportItemRows(report).map(({ tpl, rec }, pos) => {
               const itemPhotos = photosByItem.get(tpl.itemIndex) || [];
               const statusLabel =
                 rec?.status === 'ok'
@@ -85,7 +84,7 @@ export const SingleReportPrintSheet = React.forwardRef<HTMLDivElement, SingleShe
 
               return (
                 <tr key={tpl.itemIndex} className="align-top">
-                  <td className="border border-slate-800 px-2 py-2.5 text-center font-mono">{tpl.itemIndex}</td>
+                  <td className="border border-slate-800 px-2 py-2.5 text-center font-mono">{pos + 1}</td>
                   <td className="border border-slate-800 px-3 py-2.5 leading-relaxed">{tpl.title}</td>
                   <td className={`border border-slate-800 px-2 py-2.5 text-center ${statusColor}`}>
                     {statusLabel}
@@ -142,17 +141,17 @@ export const SingleReportPrintSheet = React.forwardRef<HTMLDivElement, SingleShe
             </h2>
             <div className="grid grid-cols-2 gap-4">
               {photos.map((photo) => {
-                const tpl = meta.items.find((t) => t.itemIndex === photo.itemIndex);
+                const tpl = { title: reportItemTitle(report, photo.itemIndex) };
                 return (
                   <div key={photo.photoId} className="border border-slate-300 rounded overflow-hidden">
                     <img
                       src={photo.dataUrl}
-                      alt={`Ảnh sự cố mục ${photo.itemIndex}`}
+                      alt={`Ảnh sự cố mục ${itemNumber(report, photo.itemIndex)}`}
                       className="w-full h-48 object-cover bg-slate-100"
                     />
                     <div className="p-2.5 bg-slate-50 text-[11px] space-y-0.5">
                       <p className="font-semibold text-slate-900">
-                        Mục {photo.itemIndex} · Chụp lúc{' '}
+                        Mục {itemNumber(report, photo.itemIndex)} · Chụp lúc{' '}
                         <span className="font-mono">{formatTimeHMS(photo.capturedAt)}</span>
                       </p>
                       <p className="text-slate-600 line-clamp-2">{photo.caption || tpl?.title}</p>
@@ -198,15 +197,13 @@ export const PeriodSummaryPrintSheet = React.forwardRef<HTMLDivElement, PeriodSh
     }> = [];
 
     for (const r of reports) {
-      const meta = SHIFT_DEFINITIONS[r.shiftType];
       const reportPhotos = photosByReport[r.reportId] || [];
       for (const it of r.items) {
         if (it.status === 'issue') {
-          const tpl = meta.items.find((t) => t.itemIndex === it.itemIndex);
           issueEntries.push({
             report: r,
-            itemIndex: it.itemIndex,
-            title: tpl?.title || `Hạng mục ${it.itemIndex}`,
+            itemIndex: itemNumber(r, it.itemIndex),
+            title: reportItemTitle(r, it.itemIndex),
             completedAt: it.completedAt,
             note: it.note,
             photos: reportPhotos.filter((p) => p.itemIndex === it.itemIndex),
@@ -289,7 +286,7 @@ export const PeriodSummaryPrintSheet = React.forwardRef<HTMLDivElement, PeriodSh
                   <td className="border border-slate-800 px-2.5 py-2">{labelShiftShort(r.shiftType)}</td>
                   <td className="border border-slate-800 px-2.5 py-2">{r.guardName}</td>
                   <td className="border border-slate-800 px-2.5 py-2 text-center font-mono">
-                    {r.completedCount}/8
+                    {r.completedCount}/{r.items.length}
                   </td>
                   <td className="border border-slate-800 px-2.5 py-2 text-center font-mono">
                     {r.submittedAt ? formatTimeHM(r.submittedAt) : 'Đang làm'}

@@ -20,7 +20,9 @@ import {
 import {
   createEmptyItems,
   detectActiveShiftForHour,
+  mergeItemsWithTemplate,
   ORIGINAL_CHECKLIST_PDF_URL,
+  reportItemRows,
   SHIFT_DEFINITIONS,
 } from '../constants/checklist';
 import { useAuth } from '../context/AuthContext';
@@ -77,7 +79,7 @@ export function GuardChecklistView({
   const [guardName, setGuardName] = useState(
     profile?.displayName || user?.displayName || user?.email?.split('@')[0] || 'Bảo vệ trực',
   );
-  const [items, setItems] = useState<ChecklistItemRecord[]>(createEmptyItems);
+  const [items, setItems] = useState<ChecklistItemRecord[]>(() => createEmptyItems(defaultShift));
   const [photos, setPhotos] = useState<IncidentPhoto[]>([]);
   const [expandedNotes, setExpandedNotes] = useState<Record<number, boolean>>({});
   const [saving, setSaving] = useState(false);
@@ -123,7 +125,12 @@ export function GuardChecklistView({
   // Sync local items + photos when switching date/shift or when existingReport changes
   useEffect(() => {
     if (existingReport) {
-      setItems(existingReport.items);
+      // A submitted report keeps its own items; an open one follows the current shift template.
+      setItems(
+        existingReport.status === 'submitted'
+          ? existingReport.items
+          : mergeItemsWithTemplate(existingReport.items, existingReport.shiftType),
+      );
       setGuardName(existingReport.guardName);
       const openNotes: Record<number, boolean> = {};
       for (const it of existingReport.items) {
@@ -136,7 +143,7 @@ export function GuardChecklistView({
         .then(setPhotos)
         .catch(() => setPhotos([]));
     } else {
-      setItems(createEmptyItems());
+      setItems(createEmptyItems(selectedShift));
       setPhotos([]);
       setExpandedNotes({});
     }
@@ -343,7 +350,7 @@ export function GuardChecklistView({
   };
 
   const handleSubmitClick = () => {
-    if (summary.completedCount < 8) {
+    if (summary.completedCount < items.length) {
       setConfirmIncompleteOpen(true);
     } else {
       executeSubmit();
@@ -510,7 +517,7 @@ export function GuardChecklistView({
                 <span>Tiến độ kiểm tra</span>
                 <span aria-hidden="true">·</span>
                 <span className="font-mono tabular-nums font-semibold text-slate-900">
-                  {summary.completedCount}/8 hạng mục
+                  {summary.completedCount}/{items.length} hạng mục
                 </span>
                 <span aria-hidden="true">·</span>
                 <span className="font-mono tabular-nums text-emerald-700 font-medium">
@@ -530,7 +537,7 @@ export function GuardChecklistView({
                   className={`h-full transition-all duration-200 ${
                     summary.issueCount > 0 ? 'bg-amber-600' : 'bg-emerald-600'
                   }`}
-                  style={{ width: `${(summary.completedCount / 8) * 100}%` }}
+                  style={{ width: `${items.length ? (summary.completedCount / items.length) * 100 : 0}%` }}
                 />
               </div>
             </div>
@@ -580,7 +587,7 @@ export function GuardChecklistView({
         <div className="xl:col-span-8 bg-white border border-slate-200 rounded-xl divide-y divide-slate-100">
           <div className="px-5 py-4 flex items-center justify-between gap-4">
             <h2 className="text-sm font-semibold text-slate-900">
-              Danh sách 8 hạng mục kiểm tra ({shiftMeta.shortLabel})
+              Danh sách {items.length} hạng mục kiểm tra ({shiftMeta.shortLabel})
             </h2>
             <a
               href={ORIGINAL_CHECKLIST_PDF_URL}
@@ -592,14 +599,7 @@ export function GuardChecklistView({
             </a>
           </div>
 
-          {shiftMeta.items.map((tpl) => {
-            const rec = items.find((i) => i.itemIndex === tpl.itemIndex) || {
-              itemIndex: tpl.itemIndex,
-              status: 'pending' as const,
-              completedAt: '',
-              note: '',
-              photoCount: 0,
-            };
+          {reportItemRows({ shiftType: selectedShift, items }).map(({ tpl, rec }, pos) => {
             const itemPhotos = photos.filter((p) => p.itemIndex === tpl.itemIndex);
             const isNoteVisible =
               expandedNotes[tpl.itemIndex] || rec.status === 'issue' || Boolean(rec.note) || itemPhotos.length > 0;
@@ -609,7 +609,7 @@ export function GuardChecklistView({
                 <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
                   <div className="flex items-start gap-3.5 min-w-0 flex-1">
                     <span className="font-mono text-xs font-semibold text-slate-400 tabular-nums pt-0.5 shrink-0 w-5">
-                      {String(tpl.itemIndex).padStart(2, '0')}
+                      {String(pos + 1).padStart(2, '0')}
                     </span>
                     <div className="space-y-1.5 min-w-0">
                       <p className="text-sm sm:text-[15px] font-medium text-slate-900 leading-snug">
@@ -902,7 +902,7 @@ export function GuardChecklistView({
                       {formatDateVN(r.date)} · {labelShiftShort(r.shiftType)}
                     </p>
                     <p className="text-[11px] text-slate-500 font-mono tabular-nums">
-                      {r.completedCount}/8 mục · {r.submittedAt ? `Nộp ${formatTimeHM(r.submittedAt)}` : 'Nháp'}
+                      {r.completedCount}/{r.items.length} mục · {r.submittedAt ? `Nộp ${formatTimeHM(r.submittedAt)}` : 'Nháp'}
                     </p>
                   </div>
                   <span
@@ -918,7 +918,7 @@ export function GuardChecklistView({
                       ? 'Đang làm'
                       : r.issueCount > 0
                         ? `${r.issueCount} bất thường`
-                        : 'Đạt 8/8'}
+                        : `Đạt ${r.items.length}/${r.items.length}`}
                   </span>
                 </button>
               ))
@@ -933,10 +933,10 @@ export function GuardChecklistView({
           <div className="bg-white border border-slate-200 rounded-xl max-w-md w-full p-6 space-y-4">
             <div className="space-y-1.5">
               <h3 className="text-base font-semibold text-slate-900">
-                Còn {8 - summary.completedCount} hạng mục chưa kiểm tra
+                Còn {items.length - summary.completedCount} hạng mục chưa kiểm tra
               </h3>
               <p className="text-sm text-slate-600 leading-relaxed">
-                Sau khi nộp báo cáo, biên bản sẽ được khóa lại. Bạn có chắc muốn nộp báo cáo với {summary.completedCount}/8 mục đã hoàn thành không?
+                Sau khi nộp báo cáo, biên bản sẽ được khóa lại. Bạn có chắc muốn nộp báo cáo với {summary.completedCount}/{items.length} mục đã hoàn thành không?
               </p>
             </div>
             <div className="flex items-center justify-end gap-2.5 pt-2">

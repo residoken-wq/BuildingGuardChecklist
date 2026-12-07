@@ -158,11 +158,13 @@ export async function sendInstantIssueAlert(
   }
 
   const meta = SHIFT_DEFINITIONS[report.shift_type];
+  // Items are numbered by position; the title comes from the report's own snapshot when present.
   const issueLines = items
-    .filter((i) => i.status === 'issue')
-    .map((i) => {
-      const tpl = meta.items.find((t) => t.itemIndex === i.itemIndex);
-      return `<li><strong>Mục ${i.itemIndex}: ${escapeHtml(tpl?.title || '')}</strong><br/>Ghi chú: ${escapeHtml(i.note || 'Không có mô tả')}</li>`;
+    .map((i, idx) => ({ i, no: idx + 1 }))
+    .filter(({ i }) => i.status === 'issue')
+    .map(({ i, no }) => {
+      const title = i.title || meta.items.find((t) => t.itemIndex === i.itemIndex)?.title || '';
+      return `<li><strong>Mục ${no}: ${escapeHtml(title)}</strong><br/>Ghi chú: ${escapeHtml(i.note || 'Không có mô tả')}</li>`;
     })
     .join('');
 

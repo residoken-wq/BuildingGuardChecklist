@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
   ClipboardCheck,
@@ -7,6 +7,7 @@ import {
   LogOut,
   Mail,
   RefreshCw,
+  Timer,
 } from 'lucide-react';
 import { AuthGate } from './components/AuthGate';
 import { GuardChecklistView } from './components/GuardChecklistView';
@@ -18,13 +19,23 @@ const AdminDashboardView = lazy(() =>
 const ExportCenterView = lazy(() =>
   import('./components/ExportCenterView').then((m) => ({ default: m.ExportCenterView })),
 );
+const ShiftSettingsView = lazy(() =>
+  import('./components/ShiftSettingsView').then((m) => ({ default: m.ShiftSettingsView })),
+);
 const RecipientsAdminView = lazy(() =>
   import('./components/RecipientsAdminView').then((m) => ({ default: m.RecipientsAdminView })),
 );
-import { DEFAULT_EXPORT_CONFIG, ORIGINAL_CHECKLIST_PDF_URL } from './constants/checklist';
+import {
+  applyShiftSettings,
+  DEFAULT_EXPORT_CONFIG,
+  ORIGINAL_CHECKLIST_PDF_URL,
+  SHIFT_TYPES,
+  type ShiftSettings,
+} from './constants/checklist';
 import { useAuth } from './context/AuthContext';
 import {
   getExportConfig,
+  getShiftConfig,
   listExportHistory,
   listGuardRoster,
   listReportRecipients,
@@ -36,9 +47,10 @@ import type {
   GuardRosterEntry,
   ReportRecipient,
   ShiftReport,
+  ShiftType,
 } from './types';
 
-type NavTab = 'checklist' | 'dashboard' | 'export' | 'recipients';
+type NavTab = 'checklist' | 'dashboard' | 'export' | 'shifts' | 'recipients';
 
 export default function App() {
   const { user, authReady, role, profile, recipientAccess, logout } = useAuth();
@@ -58,10 +70,24 @@ export default function App() {
   const [exportConfig, setExportConfig] = useState<ExportConfig>(DEFAULT_EXPORT_CONFIG);
   const [exportHistory, setExportHistory] = useState<ExportHistoryRecord[]>([]);
   const [loadingData, setLoadingData] = useState(false);
+  // Bumped whenever admin shift settings are (re)applied, so views re-render with them.
+  const [shiftConfigVersion, setShiftConfigVersion] = useState(0);
+
+  const lastShiftConfig = useRef('');
+  const applyShiftConfig = useCallback((config: Record<ShiftType, ShiftSettings>) => {
+    // Data reloads after every draft save; only re-render views when the settings really changed.
+    const json = JSON.stringify(config);
+    if (json === lastShiftConfig.current) return;
+    lastShiftConfig.current = json;
+    for (const t of SHIFT_TYPES) {
+      if (config[t]) applyShiftSettings(t, config[t]);
+    }
+    setShiftConfigVersion((v) => v + 1);
+  }, []);
 
   // Sync default landing tab when role resolves after sign-in
   useEffect(() => {
-    if (role === 'recipient' && (activeTab === 'recipients' || activeTab === 'checklist')) {
+    if (role === 'recipient' && (activeTab === 'recipients' || activeTab === 'shifts' || activeTab === 'checklist')) {
       setActiveTab('dashboard');
     } else if (role === 'guard' && activeTab !== 'checklist') {
       setActiveTab('checklist');
@@ -72,6 +98,10 @@ export default function App() {
     if (!authReady || !user) return;
     setLoadingData(true);
     try {
+      // Shift settings first: the checklist, deadlines and report rendering depend on them.
+      await getShiftConfig()
+        .then(applyShiftConfig)
+        .catch((err) => console.error('Không tải được cấu hình ca trực:', err));
       const [loadedReports, loadedConfig] = await Promise.all([
         listShiftReportsForRole(role, user.uid, recipientAccess?.scope),
         getExportConfig().catch(() => DEFAULT_EXPORT_CONFIG),
@@ -101,7 +131,7 @@ export default function App() {
     } finally {
       setLoadingData(false);
     }
-  }, [authReady, user, role, recipientAccess]);
+  }, [authReady, user, role, recipientAccess, applyShiftConfig]);
 
   useEffect(() => {
     if (authReady && user) {
@@ -131,6 +161,7 @@ export default function App() {
           { id: 'dashboard', label: 'Dashboard tổng hợp', shortLabel: 'Tổng hợp', icon: BarChart3 },
           { id: 'checklist', label: 'Checklist ca trực', shortLabel: 'Checklist', icon: ClipboardCheck },
           { id: 'export', label: 'Xuất PDF & Hình ảnh', shortLabel: 'Xuất file', icon: Download },
+          { id: 'shifts', label: 'Ca trực & hạng mục', shortLabel: 'Ca trực', icon: Timer },
           { id: 'recipients', label: 'Tài khoản & email báo cáo', shortLabel: 'Phân quyền', icon: Mail },
         ]
       : role === 'recipient'
@@ -264,6 +295,7 @@ export default function App() {
           >
             {activeTab === 'checklist' && (
               <GuardChecklistView
+                key={shiftConfigVersion}
                 reports={reports}
                 exportConfig={exportConfig}
                 onReportsChanged={loadAllData}
@@ -294,6 +326,8 @@ export default function App() {
                 onHistoryChanged={loadAllData}
               />
             )}
+
+            {activeTab === 'shifts' && role === 'admin' && <ShiftSettingsView onSaved={applyShiftConfig} />}
 
             {activeTab === 'recipients' && role === 'admin' && (
               <RecipientsAdminView

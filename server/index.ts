@@ -5,7 +5,9 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { attachAuth, authCookieParser, createAuthRouter, getSessionSecret } from './auth';
 import { startScheduledJobs } from './cron';
+import { purgeOldActivity } from './activity';
 import { bootstrapAdmin, initDb } from './db';
+import { loadShiftConfig } from './shiftConfig';
 import { createApiRouter } from './routes/api';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -61,6 +63,8 @@ if (process.env.NODE_ENV !== 'test') {
   }
   const db = initDb();
   bootstrapAdmin(db);
+  loadShiftConfig();
+  purgeOldActivity();
   startScheduledJobs();
   const app = createApp();
   app.listen(port, '0.0.0.0', () => {
