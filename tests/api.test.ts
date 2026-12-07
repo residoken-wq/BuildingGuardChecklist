@@ -187,12 +187,39 @@ describe('BuildingGuardChecklist API & RBAC', () => {
     }));
     const issueReportId = `2026-12-07_evening_${guard1Uid}`;
 
+    // An issue without a photo cannot be submitted
+    const noPhoto = await request(app)
+      .post(`/api/reports/${issueReportId}/submit`)
+      .set('Cookie', guard1Cookie)
+      .send({ date: '2026-12-07', shiftType: 'evening', items: issueItems });
+    expect(noPhoto.status).toBe(400);
+    expect(noPhoto.body.code).toBe('issue_photo_required');
+    expect(noPhoto.body.itemIndexes).toEqual([issueItems[0].itemIndex]);
+
+    // Save the draft, attach a photo to the issue item, then submit
+    const draft = await request(app)
+      .put(`/api/reports/${issueReportId}/draft`)
+      .set('Cookie', guard1Cookie)
+      .send({ date: '2026-12-07', shiftType: 'evening', items: issueItems });
+    expect(draft.status).toBe(200);
+    const tinyPng = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+      'base64',
+    );
+    const photo = await request(app)
+      .post(`/api/reports/${issueReportId}/photos`)
+      .set('Cookie', guard1Cookie)
+      .field('itemIndex', String(issueItems[0].itemIndex))
+      .attach('photo', tinyPng, { filename: 'test.png', contentType: 'image/png' });
+    expect(photo.status).toBe(201);
+
     const submitIssue = await request(app)
       .post(`/api/reports/${issueReportId}/submit`)
       .set('Cookie', guard1Cookie)
       .send({ date: '2026-12-07', shiftType: 'evening', items: issueItems });
     expect(submitIssue.status).toBe(200);
     expect(submitIssue.body.issueCount).toBe(1);
+    expect(submitIssue.body.items[0].photoCount).toBe(1);
 
     const recList = await request(app).get('/api/reports').set('Cookie', recipientCookie);
     expect(recList.status).toBe(200);

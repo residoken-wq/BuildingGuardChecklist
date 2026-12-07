@@ -315,6 +315,28 @@ export function createApiRouter() {
       return;
     }
 
+    // An item reported as an issue must have at least one photo attached.
+    const photoCounts = new Map<number, number>();
+    if (existing) {
+      for (const r of db
+        .prepare('SELECT item_index, COUNT(*) AS n FROM incident_photos WHERE report_id = ? GROUP BY item_index')
+        .all(reportId) as { item_index: number; n: number }[]) {
+        photoCounts.set(r.item_index, r.n);
+      }
+    }
+    const missingPhoto = items
+      .map((it, idx) => ({ it, no: idx + 1 }))
+      .filter(({ it }) => it.status === 'issue' && !photoCounts.get(it.itemIndex));
+    if (missingPhoto.length > 0) {
+      res.status(400).json({
+        error: `Mục ${missingPhoto.map(({ no }) => no).join(', ')} báo Bất thường nhưng chưa có ảnh. Vui lòng chụp ít nhất 1 ảnh cho mỗi mục.`,
+        code: 'issue_photo_required',
+        itemIndexes: missingPhoto.map(({ it }) => it.itemIndex),
+      });
+      return;
+    }
+    for (const it of items) it.photoCount = photoCounts.get(it.itemIndex) ?? 0;
+
     const nowDate = new Date();
     const now = nowDate.toISOString();
     const onTime = evaluateOnTime(shiftType, date, nowDate);
