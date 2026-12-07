@@ -59,9 +59,11 @@ export default function App() {
   const [exportHistory, setExportHistory] = useState<ExportHistoryRecord[]>([]);
   const [loadingData, setLoadingData] = useState(false);
 
-  // Sync default landing tab when role resolves after sign-in
+  // Sync default landing tab when role resolves after sign-in (role starts as 'guard' before login)
   useEffect(() => {
-    if (role === 'recipient' && (activeTab === 'recipients' || activeTab === 'checklist')) {
+    if (role === 'admin') {
+      setActiveTab('dashboard');
+    } else if (role === 'recipient' && (activeTab === 'recipients' || activeTab === 'checklist')) {
       setActiveTab('dashboard');
     } else if (role === 'guard' && activeTab !== 'checklist') {
       setActiveTab('checklist');
