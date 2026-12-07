@@ -32,6 +32,7 @@ import {
   listIncidentPhotos,
   logExportHistory,
   removeIncidentPhoto,
+  sendSubmittedReportEmail,
   submitShiftReport,
   summarizeItems,
   uploadIncidentPhoto,
@@ -41,6 +42,7 @@ import {
   buildSingleReportSummaryText,
   exportByFormat,
   exportElementToPdf,
+  exportElementToPdfBase64,
   exportElementToPng,
 } from '../utils/exporter';
 import {
@@ -312,7 +314,7 @@ export function GuardChecklistView({
     setSubmitting(true);
     setFeedback(null);
     try {
-      await submitShiftReport({
+      const submitted = await submitShiftReport({
         reportId: activeReportId,
         date: selectedDate,
         shiftType: selectedShift,
@@ -323,22 +325,44 @@ export function GuardChecklistView({
         isExisting: Boolean(existingReport),
       });
       await onReportsChanged();
+      const filename = `Checklist_${selectedDate}_${selectedShift === 'morning' ? 'CaA' : 'CaB'}`;
       setFeedback({
         type: 'ok',
-        text: 'Đã hoàn thành và nộp báo cáo ca trực thành công.',
+        text: submitted.emailPending
+          ? 'Đã nộp báo cáo. Đang tạo PDF và gửi email cho danh sách nhận báo cáo...'
+          : 'Đã hoàn thành và nộp báo cáo ca trực thành công.',
       });
 
-      if (exportConfig.autoExportOnSubmit && printSheetRef.current) {
-        window.setTimeout(async () => {
-          if (!printSheetRef.current) return;
+      window.setTimeout(async () => {
+        // 1) Email summary + PDF to the recipient list (the server falls back to no PDF after a few minutes).
+        if (submitted.emailPending && printSheetRef.current) {
           try {
-            const filename = `Checklist_${selectedDate}_${selectedShift === 'morning' ? 'CaA' : 'CaB'}`;
+            const pdfBase64 = await exportElementToPdfBase64(printSheetRef.current);
+            const res = await sendSubmittedReportEmail(submitted.reportId, pdfBase64, `${filename}.pdf`);
+            setFeedback({
+              type: 'ok',
+              text: res.alreadyHandled
+                ? 'Đã nộp báo cáo. Email báo cáo đã được hệ thống gửi.'
+                : res.sentCount
+                  ? `Đã nộp báo cáo và gửi email kèm PDF cho ${res.sentCount}/${res.recipientCount} người nhận.`
+                  : 'Đã nộp báo cáo. Email chưa gửi được (máy chủ chưa cấu hình SMTP hoặc lỗi gửi) — quản trị viên xem nhật ký email.',
+            });
+          } catch {
+            setFeedback({
+              type: 'ok',
+              text: 'Đã nộp báo cáo. Không tạo được PDF trên máy này — hệ thống sẽ tự gửi email tóm tắt (không kèm PDF) trong vài phút.',
+            });
+          }
+        }
+        // 2) Optional download on the device.
+        if (exportConfig.autoExportOnSubmit && printSheetRef.current) {
+          try {
             await exportByFormat(printSheetRef.current, filename, exportConfig.defaultFormat);
           } catch {
             // Non-blocking auto-export fallback
           }
-        }, 300);
-      }
+        }
+      }, 300);
     } catch (err) {
       setFeedback({
         type: 'err',

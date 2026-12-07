@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createEmptyItems, evaluateOnTime, SHIFT_DEFINITIONS } from '../src/constants/checklist';
 import { getDb } from '../server/db';
 import { purgeOldActivity } from '../server/activity';
+import { sendOverdueSubmitEmails } from '../server/submitEmail';
 import { bootstrapAdmin, closeDb, initDb } from '../server/db';
 import { createApp } from '../server/index';
 import { isIpAllowed, parseAllowList } from '../server/ipAllow';
@@ -530,5 +531,69 @@ describe('BuildingGuardChecklist API & RBAC', () => {
     const labels = (db.prepare('SELECT user_label FROM activity_log').all() as { user_label: string }[]).map((r) => r.user_label);
     expect(labels).toContain('recent');
     expect(labels).not.toContain('old');
+  });
+  it('emails the submitted report (summary + PDF) to recipients once, with a no-PDF fallback', async () => {
+    const addRec = await request(app)
+      .post('/api/recipients')
+      .set('Cookie', adminCookie)
+      .send({ email: 'recipient02@example.com', fullName: 'Quản lý Test 02', scope: 'all', frequency: 'daily' });
+    expect(addRec.status).toBe(200);
+
+    const okItems = createEmptyItems('evening').map((it) => ({ ...it, status: 'ok' as const, completedAt: new Date().toISOString() }));
+    const reportId = `2026-12-20_evening_${guard1Uid}`;
+    const submit = await request(app)
+      .post(`/api/reports/${reportId}/submit`)
+      .set('Cookie', guard1Cookie)
+      .send({ date: '2026-12-20', shiftType: 'evening', items: okItems });
+    expect(submit.status).toBe(200);
+    expect(submit.body.emailPending).toBe(true);
+
+    // Another guard cannot send it
+    const other = await request(app).post(`/api/reports/${reportId}/email`).set('Cookie', guard2Cookie).send({});
+    expect(other.status).toBe(403);
+
+    // The device uploads the PDF; only the "all" recipient gets a report without issues
+    const fakePdf = Buffer.from('%PDF-1.4\n% test\n').toString('base64');
+    const sent = await request(app)
+      .post(`/api/reports/${reportId}/email`)
+      .set('Cookie', guard1Cookie)
+      .send({ pdfBase64: `data:application/pdf;base64,${fakePdf}`, pdfFilename: 'Checklist_2026-12-20_CaB.pdf' });
+    expect(sent.status).toBe(200);
+    expect(sent.body.recipientCount).toBe(1);
+    expect(sent.body.withPdf).toBe(true);
+    expect(sent.body.skippedCount).toBe(1); // SMTP is not configured in tests
+    const logged = getDb()
+      .prepare("SELECT to_email FROM email_log WHERE subject LIKE '[Báo cáo ca trực]%'")
+      .all() as { to_email: string }[];
+    expect(logged.map((r) => r.to_email)).toEqual(['recipient02@example.com']);
+
+    // Sent exactly once
+    const again = await request(app).post(`/api/reports/${reportId}/email`).set('Cookie', guard1Cookie).send({ pdfBase64: fakePdf });
+    expect(again.body.alreadyHandled).toBe(true);
+
+    // Fallback: the PDF never arrives → the cron job sends the summary without it
+    const reportId2 = `2026-12-21_evening_${guard1Uid}`;
+    const submit2 = await request(app)
+      .post(`/api/reports/${reportId2}/submit`)
+      .set('Cookie', guard1Cookie)
+      .send({ date: '2026-12-21', shiftType: 'evening', items: okItems });
+    expect(submit2.body.emailPending).toBe(true);
+    expect(await sendOverdueSubmitEmails('http://localhost')).toBe(0); // not due yet
+    // (reports submitted by earlier tests are also still waiting, so at least this one)
+    expect(await sendOverdueSubmitEmails('http://localhost', new Date(Date.now() + 4 * 60 * 1000))).toBeGreaterThanOrEqual(1);
+    const status = getDb().prepare('SELECT submit_email_status FROM shift_reports WHERE report_id = ?').get(reportId2) as {
+      submit_email_status: string;
+    };
+    expect(status.submit_email_status).toBe('sent');
+
+    // Turned off in the export settings → nothing is queued
+    const cfg = (await request(app).get('/api/export-config').set('Cookie', adminCookie)).body;
+    expect(cfg.emailOnSubmit).toBe(true);
+    expect((await request(app).put('/api/export-config').set('Cookie', adminCookie).send({ ...cfg, emailOnSubmit: false })).status).toBe(200);
+    const submit3 = await request(app)
+      .post(`/api/reports/2026-12-22_evening_${guard1Uid}/submit`)
+      .set('Cookie', guard1Cookie)
+      .send({ date: '2026-12-22', shiftType: 'evening', items: okItems });
+    expect(submit3.body.emailPending).toBe(false);
   });
 });

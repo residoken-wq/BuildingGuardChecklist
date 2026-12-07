@@ -1,6 +1,7 @@
 import cron from 'node-cron';
 import { purgeOldActivity } from './activity';
 import { getDb } from './db';
+import { sendOverdueSubmitEmails } from './submitEmail';
 import { sendDigestSummary } from './mail';
 
 function getHcmNowParts(): { dateStr: string; timeStr: string; weekdayVi: string; dayOfMonth: number } {
@@ -70,6 +71,9 @@ export function startScheduledJobs(): void {
           /\/+$/,
           '',
         );
+
+        // Report emails whose PDF never arrived from the guard's device: send the summary alone.
+        await sendOverdueSubmitEmails(appUrl).catch((err) => console.error('[mail] Overdue report emails failed:', err));
 
         if (cfg.daily_summary_enabled && timeStr === cfg.daily_summary_time && lastDailyRun !== dateStr) {
           lastDailyRun = dateStr;

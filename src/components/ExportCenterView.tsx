@@ -90,7 +90,11 @@ export function ExportCenterView({
     [reports, periodInfo],
   );
 
-  const expectedShifts = useMemo(() => Math.max(2, periodInfo.dates.length * 2), [periodInfo.dates.length]);
+  // Days still in the future (current month/week) are not expected yet.
+  const expectedShifts = useMemo(() => {
+    const today = formatDateISO(new Date());
+    return Math.max(2, periodInfo.dates.filter((d) => d <= today).length * 2);
+  }, [periodInfo.dates]);
 
   const matchedRecipients = useMemo(() => {
     const hasIssues = matchedReports.some((r) => r.issueCount > 0);
@@ -101,24 +105,29 @@ export function ExportCenterView({
     });
   }, [recipients, matchedReports]);
 
+  /** Incident photos must be loaded into the sheet before a PDF is rendered from it. */
+  const loadPeriodPhotos = async () => {
+    const map: Record<string, IncidentPhoto[]> = {};
+    await Promise.all(
+      matchedReports
+        .filter((r) => r.issueCount > 0)
+        .map(async (r) => {
+          try {
+            map[r.reportId] = await listIncidentPhotos(r.reportId);
+          } catch {
+            map[r.reportId] = [];
+          }
+        }),
+    );
+    setPhotosMap(map);
+    await new Promise((res) => window.setTimeout(res, 150));
+  };
+
   const handleRunExport = async (mode: 'manual' | 'auto') => {
     setExporting(true);
     setStatusMsg(null);
     try {
-      const map: Record<string, IncidentPhoto[]> = {};
-      await Promise.all(
-        matchedReports
-          .filter((r) => r.issueCount > 0)
-          .map(async (r) => {
-            try {
-              map[r.reportId] = await listIncidentPhotos(r.reportId);
-            } catch {
-              map[r.reportId] = [];
-            }
-          }),
-      );
-      setPhotosMap(map);
-      await new Promise((res) => window.setTimeout(res, 150));
+      await loadPeriodPhotos();
 
       if (!sheetRef.current) return;
       const filename = `BaoCao_TongHop_${periodType}_${periodInfo.start}_${periodInfo.end}`;
@@ -179,6 +188,7 @@ export function ExportCenterView({
         expectedShifts,
       });
       const subject = `[Tổng hợp Checklist Bảo vệ] ${periodInfo.label} - ${draftConfig.buildingName}`;
+      await loadPeriodPhotos();
       const pdfBase64 = sheetRef.current
         ? await exportElementToPdfBase64(sheetRef.current)
         : undefined;
@@ -209,6 +219,7 @@ export function ExportCenterView({
     try {
       const saved = await saveExportConfig({
         autoExportOnSubmit: draftConfig.autoExportOnSubmit,
+        emailOnSubmit: draftConfig.emailOnSubmit,
         defaultFormat: draftConfig.defaultFormat,
         dailySummaryEnabled: draftConfig.dailySummaryEnabled,
         dailySummaryTime: draftConfig.dailySummaryTime,
@@ -269,15 +280,25 @@ export function ExportCenterView({
 
             <div className="space-y-1.5">
               <label htmlFor="export-anchor-date" className="block text-xs font-medium text-slate-700">
-                Chọn ngày mốc
+                {periodType === 'monthly' ? 'Chọn tháng' : 'Chọn ngày mốc'}
               </label>
-              <input
-                id="export-anchor-date"
-                type="date"
-                value={anchorDate}
-                onChange={(e) => setAnchorDate(e.target.value)}
-                className="w-full min-h-[42px] px-3 py-2 text-xs font-mono text-slate-900 bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
-              />
+              {periodType === 'monthly' ? (
+                <input
+                  id="export-anchor-date"
+                  type="month"
+                  value={anchorDate.slice(0, 7)}
+                  onChange={(e) => e.target.value && setAnchorDate(`${e.target.value}-01`)}
+                  className="w-full min-h-[42px] px-3 py-2 text-xs font-mono text-slate-900 bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+              ) : (
+                <input
+                  id="export-anchor-date"
+                  type="date"
+                  value={anchorDate}
+                  onChange={(e) => setAnchorDate(e.target.value)}
+                  className="w-full min-h-[42px] px-3 py-2 text-xs font-mono text-slate-900 bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+              )}
             </div>
           </div>
 
@@ -377,6 +398,24 @@ export function ExportCenterView({
                 className="w-full min-h-[40px] px-3 py-2 text-sm text-slate-900 bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:opacity-65"
               />
             </div>
+
+            <label className="flex items-start justify-between gap-4 py-2.5 border-t border-slate-100 cursor-pointer">
+              <div>
+                <p className="font-medium text-slate-900">Tự động gửi email khi bảo vệ nộp ca</p>
+                <p className="text-slate-500 mt-0.5">
+                  Gửi nội dung tổng hợp kèm biên bản PDF cho các email nhận báo cáo đang hoạt động (người chỉ nhận
+                  bất thường chỉ nhận khi ca có bất thường). Nếu máy bảo vệ không tạo được PDF, hệ thống gửi bản tóm
+                  tắt sau 3 phút.
+                </p>
+              </div>
+              <input
+                type="checkbox"
+                disabled={!isAdmin}
+                checked={draftConfig.emailOnSubmit}
+                onChange={(e) => setDraftConfig({ ...draftConfig, emailOnSubmit: e.target.checked })}
+                className="w-4 h-4 mt-0.5 rounded border-slate-300 text-slate-900"
+              />
+            </label>
 
             <label className="flex items-start justify-between gap-4 py-2.5 border-t border-slate-100 cursor-pointer">
               <div>
@@ -537,6 +576,7 @@ export function ExportCenterView({
           photosByReport={photosMap}
           expectedShifts={expectedShifts}
           exportedBy={currentUserName}
+          dates={periodInfo.dates}
         />
       </div>
     </div>

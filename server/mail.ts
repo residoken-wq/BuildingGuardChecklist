@@ -45,7 +45,7 @@ function logEmail(to: string, subject: string, status: 'sent' | 'failed' | 'skip
   }
 }
 
-function escapeHtml(text: string): string {
+export function escapeHtml(text: string): string {
   return text
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -202,7 +202,8 @@ export async function sendDigestSummary(
 
   const reports = db
     .prepare(
-      `SELECT date, shift_type, guard_name, status, ok_count, issue_count, on_time
+      `SELECT date, shift_type, guard_name, status, ok_count, issue_count, on_time,
+              json_array_length(items) AS item_count
        FROM shift_reports WHERE date >= ? AND date <= ? ORDER BY date DESC, shift_type ASC`,
     )
     .all(fromDate, toDate) as {
@@ -213,6 +214,7 @@ export async function sendDigestSummary(
     ok_count: number;
     issue_count: number;
     on_time: number;
+    item_count: number;
   }[];
 
   for (const r of recipients) {
@@ -237,9 +239,9 @@ export async function sendDigestSummary(
                 .map(
                   (rep) => `<tr>
                     <td style="padding:8px;border:1px solid #e2e8f0;">${escapeHtml(rep.date)}</td>
-                    <td style="padding:8px;border:1px solid #e2e8f0;">${rep.shift_type === 'morning' ? 'Ca A' : 'Ca B'}</td>
+                    <td style="padding:8px;border:1px solid #e2e8f0;">${escapeHtml(SHIFT_DEFINITIONS[rep.shift_type]?.shortLabel || rep.shift_type)}</td>
                     <td style="padding:8px;border:1px solid #e2e8f0;">${escapeHtml(rep.guard_name)}</td>
-                    <td style="padding:8px;border:1px solid #e2e8f0;">${rep.issue_count > 0 ? `${rep.issue_count} bất thường` : `Đạt ${rep.ok_count}/8`}</td>
+                    <td style="padding:8px;border:1px solid #e2e8f0;">${rep.issue_count > 0 ? `${rep.issue_count} bất thường` : `Đạt ${rep.ok_count}/${rep.item_count}`}</td>
                   </tr>`,
                 )
                 .join('')}

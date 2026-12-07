@@ -652,6 +652,7 @@ export function AdminDashboardView({
           photosByReport={exportPhotosMap}
           expectedShifts={expectedShifts}
           exportedBy={currentUserName}
+          dates={periodInfo.dates}
         />
       </div>
     </div>
