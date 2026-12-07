@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { Mail, Pencil, Plus, RefreshCw, Send, Shield, Trash2, UserCheck, Users } from 'lucide-react';
+import { History, Mail, Pencil, Plus, RefreshCw, Send, Shield, Trash2, UserCheck, Users } from 'lucide-react';
+import { ActivityLogModal } from './ActivityLogModal';
 import { useAuth } from '../context/AuthContext';
 import {
   deleteGuardRoster,
@@ -98,6 +99,7 @@ export function RecipientsAdminView({ recipients, roster, onRefresh }: Recipient
   const [savingGuard, setSavingGuard] = useState(false);
 
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [historyUser, setHistoryUser] = useState<{ id: string; label: string } | null>(null);
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const handleAddRecipient = async (e: React.FormEvent) => {
@@ -836,6 +838,16 @@ export function RecipientsAdminView({ recipients, roster, onRefresh }: Recipient
                                 <Pencil className="w-3.5 h-3.5" />
                                 Sửa
                               </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setHistoryUser({ id: g.rosterId, label: g.fullName || g.email || g.phone || '' })
+                                }
+                                className="inline-flex items-center gap-1 text-slate-700 hover:underline cursor-pointer"
+                              >
+                                <History className="w-3.5 h-3.5" />
+                                Lịch sử
+                              </button>
                               {g.hasPassword === false && g.email && (
                                 <button
                                   type="button"
@@ -952,6 +964,14 @@ export function RecipientsAdminView({ recipients, roster, onRefresh }: Recipient
           </div>
         )}
       </div>
+
+      {historyUser && (
+        <ActivityLogModal
+          userId={historyUser.id}
+          userLabel={historyUser.label}
+          onClose={() => setHistoryUser(null)}
+        />
+      )}
     </div>
   );
 }

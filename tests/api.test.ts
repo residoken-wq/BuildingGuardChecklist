@@ -1,6 +1,8 @@
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createEmptyItems } from '../src/constants/checklist';
+import { createEmptyItems, evaluateOnTime, SHIFT_DEFINITIONS } from '../src/constants/checklist';
+import { getDb } from '../server/db';
+import { purgeOldActivity } from '../server/activity';
 import { bootstrapAdmin, closeDb, initDb } from '../server/db';
 import { createApp } from '../server/index';
 import { isIpAllowed, parseAllowList } from '../server/ipAllow';
@@ -391,5 +393,115 @@ describe('BuildingGuardChecklist API & RBAC', () => {
     expect((await request(app).patch(`/api/users/${g1Id}`).set('Cookie', adminCookie).send({ phone: '0900000001' })).status).toBe(400);
     expect((await request(app).patch(`/api/users/${g1Id}`).set('Cookie', adminCookie).send({ phone: '0900000002' })).status).toBe(200);
     expect((await request(app).post('/api/auth/login').send({ email: '0900000002', password: 'GuardPassword123!' })).status).toBe(200);
+  });
+  it('admin edits a shift: deadline, start time and an added checklist item', async () => {
+    const before = (await request(app).get('/api/shift-config').set('Cookie', guard1Cookie)).body;
+    expect(before.evening.items).toHaveLength(8);
+
+    // Guards can read the settings but not change them
+    const denied = await request(app).put('/api/shift-config/evening').set('Cookie', guard1Cookie).send(before.evening);
+    expect(denied.status).toBe(403);
+
+    // Invalid input is rejected
+    const bad = await request(app)
+      .put('/api/shift-config/evening')
+      .set('Cookie', adminCookie)
+      .send({ ...before.evening, deadline: '25:00' });
+    expect(bad.status).toBe(400);
+    const clash = await request(app)
+      .put('/api/shift-config/evening')
+      .set('Cookie', adminCookie)
+      .send({ ...before.evening, startTime: before.morning.startTime });
+    expect(clash.status).toBe(400);
+
+    // Add an item (no itemIndex), drop item 8, move the deadline past midnight
+    const items = [
+      ...before.evening.items.slice(0, 7),
+      { title: 'Kiểm tra camera an ninh (hạng mục test)' },
+    ];
+    const saved = await request(app)
+      .put('/api/shift-config/evening')
+      .set('Cookie', adminCookie)
+      .send({ ...before.evening, startTime: '17:00', deadline: '01:30', items });
+    expect(saved.status).toBe(200);
+    const evening = saved.body.evening;
+    expect(evening.items).toHaveLength(8);
+    const added = evening.items[7];
+    expect(added.itemIndex).toBeGreaterThan(8);
+    expect(added.title).toBe('Kiểm tra camera an ninh (hạng mục test)');
+    expect(SHIFT_DEFINITIONS.evening.deadlineLabel).toBe('01:30');
+
+    // Deadline 01:30 < start 17:00 → it falls on the next day
+    expect(evaluateOnTime('evening', '2026-12-07', new Date(2026, 11, 8, 1, 0))).toBe(true);
+    expect(evaluateOnTime('evening', '2026-12-07', new Date(2026, 11, 8, 2, 0))).toBe(false);
+
+    // Guard reports now use the new item list; titles are stored with the report
+    const guardItems = createEmptyItems('evening').map((it) => ({ ...it, status: 'ok' as const }));
+    expect(guardItems.map((i) => i.itemIndex)).toContain(added.itemIndex);
+    const reportId = `2026-12-09_evening_${guard1Uid}`;
+    const draft = await request(app)
+      .put(`/api/reports/${reportId}/draft`)
+      .set('Cookie', guard1Cookie)
+      .send({ date: '2026-12-09', shiftType: 'evening', items: guardItems });
+    expect(draft.status).toBe(200);
+    expect(draft.body.items.find((i: { itemIndex: number }) => i.itemIndex === added.itemIndex).title).toBe(added.title);
+
+    // Unknown item indices are refused
+    const forged = await request(app)
+      .put(`/api/reports/${reportId}/draft`)
+      .set('Cookie', guard1Cookie)
+      .send({ date: '2026-12-09', shiftType: 'evening', items: [...guardItems, { itemIndex: 999, status: 'ok' }] });
+    expect(forged.status).toBe(400);
+
+    // Renaming the item later does not change the stored report
+    const renamed = evening.items.map((it: { itemIndex: number; title: string }) =>
+      it.itemIndex === added.itemIndex ? { ...it, title: 'Tên mới' } : it,
+    );
+    expect((await request(app).put('/api/shift-config/evening').set('Cookie', adminCookie).send({ ...evening, items: renamed })).status).toBe(200);
+    const submit = await request(app)
+      .post(`/api/reports/${reportId}/submit`)
+      .set('Cookie', guard1Cookie)
+      .send({ date: '2026-12-09', shiftType: 'evening', items: guardItems });
+    expect(submit.status).toBe(200);
+    expect(submit.body.items.find((i: { itemIndex: number }) => i.itemIndex === added.itemIndex).title).toBe('Tên mới');
+
+    // Reset restores the built-in defaults
+    const reset = await request(app).delete('/api/shift-config/evening').set('Cookie', adminCookie);
+    expect(reset.status).toBe(200);
+    expect(reset.body.evening.items).toHaveLength(8);
+    expect(SHIFT_DEFINITIONS.evening.startTime).toBe(before.evening.startTime);
+  });
+
+  it('records per-user activity, visible to admins only, and purges entries after 180 days', async () => {
+    const login = await request(app).post('/api/auth/login').send({ email: 'test01@example.com', password: 'wrong-password' });
+    expect(login.status).toBe(401);
+
+    expect((await request(app).get('/api/activity').set('Cookie', guard1Cookie)).status).toBe(403);
+
+    const res = await request(app).get(`/api/activity?userId=${guard1Uid}&limit=200`).set('Cookie', adminCookie);
+    expect(res.status).toBe(200);
+    expect(res.body.retentionDays).toBe(180);
+    const actions = res.body.entries.map((e: { action: string }) => e.action);
+    expect(actions).toContain('auth.login-failed');
+    expect(actions).toContain('report.submit');
+    expect(res.body.entries.every((e: { userId: string }) => e.userId === guard1Uid)).toBe(true);
+    // Nothing secret is stored
+    expect(JSON.stringify(res.body)).not.toContain('wrong-password');
+
+    const all = await request(app).get('/api/activity?limit=200').set('Cookie', adminCookie);
+    expect(all.body.entries.map((e: { action: string }) => e.action)).toContain('shift-config.update');
+
+    // Retention
+    const db = getDb();
+    db.prepare(
+      `INSERT INTO activity_log (user_id, user_label, action, created_at) VALUES (?, 'old', 'auth.login', ?)`,
+    ).run(guard1Uid, new Date(Date.now() - 181 * 24 * 3600 * 1000).toISOString());
+    db.prepare(
+      `INSERT INTO activity_log (user_id, user_label, action, created_at) VALUES (?, 'recent', 'auth.login', ?)`,
+    ).run(guard1Uid, new Date(Date.now() - 179 * 24 * 3600 * 1000).toISOString());
+    expect(purgeOldActivity()).toBe(1);
+    const labels = (db.prepare('SELECT user_label FROM activity_log').all() as { user_label: string }[]).map((r) => r.user_label);
+    expect(labels).toContain('recent');
+    expect(labels).not.toContain('old');
   });
 });

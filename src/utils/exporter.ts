@@ -1,4 +1,4 @@
-import { SHIFT_DEFINITIONS } from '../constants/checklist';
+import { itemNumber, reportItemRows, reportItemTitle, SHIFT_DEFINITIONS } from '../constants/checklist';
 import type { ExportFormat, PeriodType, ShiftReport } from '../types';
 import { formatDateVN, formatTimeHM, formatTimeHMS, labelShiftShort } from './format';
 
@@ -116,17 +116,16 @@ export function buildSingleReportSummaryText(report: ShiftReport, buildingName: 
     `Thời gian hoàn thành: ${report.submittedAt ? formatTimeHM(report.submittedAt) : 'Đang thực hiện'} (${
       report.status === 'submitted' ? (report.onTime ? 'Đúng hạn' : 'Trễ hạn') : 'Chưa nộp'
     })`,
-    `Kết quả: ${report.okCount}/8 Đạt | ${report.issueCount} Bất thường`,
+    `Kết quả: ${report.okCount}/${report.items.length} Đạt | ${report.issueCount} Bất thường`,
     '',
     'CHI TIẾT CÁC HẠNG MỤC:',
   ];
 
-  for (const tpl of meta.items) {
-    const item = report.items.find((i) => i.itemIndex === tpl.itemIndex);
+  for (const [pos, { tpl, rec: item }] of reportItemRows(report).entries()) {
     const statusText =
       item?.status === 'ok' ? 'ĐẠT' : item?.status === 'issue' ? 'BẤT THƯỜNG' : 'CHƯA KIỂM TRA';
     const timeText = item?.completedAt ? formatTimeHMS(item.completedAt) : '--:--';
-    lines.push(`${tpl.itemIndex}. [${statusText} · ${timeText}] ${tpl.title}`);
+    lines.push(`${pos + 1}. [${statusText} · ${timeText}] ${tpl.title}`);
     if (item?.note) {
       lines.push(`   Ghi chú: ${item.note}`);
     }
@@ -172,14 +171,12 @@ export function buildPeriodSummaryText(params: {
       lines.push(
         `- ${formatDateVN(r.date)} | ${labelShiftShort(r.shiftType)} | ${r.guardName} | Nộp lúc ${
           r.submittedAt ? formatTimeHM(r.submittedAt) : 'Chưa nộp'
-        } | ${r.issueCount > 0 ? `${r.issueCount} bất thường` : 'Đạt 8/8'}`,
+        } | ${r.issueCount > 0 ? `${r.issueCount} bất thường` : `Đạt ${r.items.length}/${r.items.length}`}`,
       );
       if (r.issueCount > 0) {
-        const meta = SHIFT_DEFINITIONS[r.shiftType];
         for (const it of r.items.filter((i) => i.status === 'issue')) {
-          const tpl = meta.items.find((t) => t.itemIndex === it.itemIndex);
           lines.push(
-            `   * Mục ${it.itemIndex} (${formatTimeHMS(it.completedAt)}): ${tpl?.title || ''} — ${it.note || 'Không có mô tả'}`,
+            `   * Mục ${itemNumber(r, it.itemIndex)} (${formatTimeHMS(it.completedAt)}): ${reportItemTitle(r, it.itemIndex)} — ${it.note || 'Không có mô tả'}`,
           );
         }
       }

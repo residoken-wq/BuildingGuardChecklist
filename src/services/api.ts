@@ -1,4 +1,4 @@
-import { sanitizeId } from '../constants/checklist';
+import { sanitizeId, type ShiftSettings } from '../constants/checklist';
 import type {
   AssignedShift,
   ChecklistItemRecord,
@@ -334,4 +334,49 @@ export async function sendTestEmail(
 
 export async function listEmailLogs(): Promise<EmailLogEntry[]> {
   return apiJson<EmailLogEntry[]>('/api/email/logs');
+}
+
+// ---------------- Shift settings ----------------
+
+export async function getShiftConfig(): Promise<Record<ShiftType, ShiftSettings>> {
+  return apiJson<Record<ShiftType, ShiftSettings>>('/api/shift-config');
+}
+
+export async function saveShiftConfig(
+  shiftType: ShiftType,
+  settings: ShiftSettings,
+): Promise<Record<ShiftType, ShiftSettings>> {
+  return apiJson<Record<ShiftType, ShiftSettings>>(`/api/shift-config/${shiftType}`, {
+    method: 'PUT',
+    body: JSON.stringify(settings),
+  });
+}
+
+export async function resetShiftConfig(shiftType: ShiftType): Promise<Record<ShiftType, ShiftSettings>> {
+  return apiJson<Record<ShiftType, ShiftSettings>>(`/api/shift-config/${shiftType}`, { method: 'DELETE' });
+}
+
+// ---------------- Activity history ----------------
+
+export interface ActivityEntry {
+  id: number;
+  userId: string;
+  userLabel: string;
+  action: string;
+  target: string;
+  detail: string;
+  ip: string;
+  createdAt: string;
+}
+
+export async function listActivity(params: {
+  userId?: string;
+  before?: number | null;
+  limit?: number;
+}): Promise<{ retentionDays: number; entries: ActivityEntry[]; nextBefore: number | null }> {
+  const q = new URLSearchParams();
+  if (params.userId) q.set('userId', params.userId);
+  if (params.before) q.set('before', String(params.before));
+  q.set('limit', String(params.limit ?? 50));
+  return apiJson(`/api/activity?${q.toString()}`);
 }

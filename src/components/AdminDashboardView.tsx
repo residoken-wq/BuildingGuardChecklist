@@ -49,6 +49,7 @@ import {
   shiftDateByDays,
   shiftDateByMonths,
 } from '../utils/format';
+import { SHIFT_DEFINITIONS } from '../constants/checklist';
 import { PeriodSummaryPrintSheet } from './PrintableReportSheets';
 import { ReportDetailModal } from './ReportDetailModal';
 
@@ -392,7 +393,7 @@ export function AdminDashboardView({
             {kpis.onTimePct}%
           </p>
           <p className="text-xs text-slate-500">
-            {kpis.onTimeCount}/{kpis.submittedCount} ca trước 08:00 & 23:00
+            {kpis.onTimeCount}/{kpis.submittedCount} ca nộp trước hạn ({SHIFT_DEFINITIONS.morning.deadlineLabel} & {SHIFT_DEFINITIONS.evening.deadlineLabel})
           </p>
         </div>
 
@@ -534,7 +535,7 @@ export function AdminDashboardView({
               Chưa có báo cáo ca trực nào trong {periodInfo.label.toLowerCase()}
             </p>
             <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
-              Khi bảo vệ ca ngày (trước 08:00) hoặc ca tối (trước 23:00) kiểm tra và nộp checklist, dữ liệu sẽ hiển thị tại đây.
+              Khi bảo vệ {SHIFT_DEFINITIONS.morning.shortLabel} (trước {SHIFT_DEFINITIONS.morning.deadlineLabel}) hoặc {SHIFT_DEFINITIONS.evening.shortLabel} (trước {SHIFT_DEFINITIONS.evening.deadlineLabel}) kiểm tra và nộp checklist, dữ liệu sẽ hiển thị tại đây.
             </p>
             {!import.meta.env.PROD && isAdmin && reports.length === 0 && (
               <button
@@ -580,7 +581,7 @@ export function AdminDashboardView({
                       {r.guardName}
                     </td>
                     <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
-                      {r.completedCount}/8
+                      {r.completedCount}/{r.items.length}
                     </td>
                     <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
                       {r.submittedAt ? formatTimeHM(r.submittedAt) : 'Nháp'}
