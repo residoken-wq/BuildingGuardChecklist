@@ -18,7 +18,7 @@ import {
   adminUpdateReportFollowup,
   listIncidentPhotos,
   logExportHistory,
-} from '../services/firestoreService';
+} from '../services/api';
 import type { ExportConfig, IncidentPhoto, ReportRecipient, ShiftReport } from '../types';
 import {
   buildMailtoHref,

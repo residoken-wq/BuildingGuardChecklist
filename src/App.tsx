@@ -22,7 +22,7 @@ import {
   listGuardRoster,
   listReportRecipients,
   listShiftReportsForRole,
-} from './services/firestoreService';
+} from './services/api';
 import type {
   ExportConfig,
   ExportHistoryRecord,

@@ -44,6 +44,22 @@
   - `npm run build`: pass.
   - Smoke test `/api/auth/set-password` → `/api/auth/me` → `/api/auth/forgot`: trả `SetPwdOk=True Role=admin Email=admin@example.com ForgotOk=True`.
 
+### T4 — API nghiệp vụ & thay `firestoreService`
+- **Đã làm:**
+  - Cài `multer` và `@types/multer`.
+  - Tạo [server/routes/api.ts](file:///server/routes/api.ts) và gắn vào `/api` trong [server/index.ts](file:///server/index.ts):
+    - `GET /api/reports?from=&to=`: phân quyền theo role (`admin` toàn bộ, `recipient` lọc `issue_count > 0` nếu `scope === 'issues_only'`, `guard` chỉ của mình), hỗ trợ lọc khoảng ngày thay cho `limit(200)` (sửa R7).
+    - `PUT /api/reports/:id/draft` và `POST /api/reports/:id/submit`: kiểm tra quyền sở hữu và trạng thái `in_progress`, server tự tính `submittedAt`, `onTime`, `completedCount`, `okCount`, `issueCount` (sửa R5).
+    - `PATCH /api/reports/:id/followup` (kèm mở khóa báo cáo) và `DELETE /api/reports/:id` (admin).
+    - `GET/POST/DELETE /api/reports/:id/photos` và `GET /api/photos/:photoId`: upload `multipart/form-data` (≤5MB, chỉ `image/*`), lưu file vào `data/uploads/`, kiểm tra quyền khi xem ảnh (sửa R6).
+    - `/api/users` (CRUD + `PATCH /api/users/me/shift`), `/api/recipients` (CRUD, đồng bộ tạo user `recipient`), `/api/export-config` (GET/PUT), `/api/export-history` (GET/POST).
+  - Nâng `maxDimension = 1280` trong [src/utils/image.ts](file:///src/utils/image.ts).
+  - Tạo [src/services/api.ts](file:///src/services/api.ts) giữ nguyên tên hàm và chữ ký như `firestoreService.ts`, cập nhật các component sang `api.ts`, ẩn nút tạo dữ liệu mẫu khi `import.meta.env.PROD` trong [src/components/AdminDashboardView.tsx](file:///src/components/AdminDashboardView.tsx) (sửa R8).
+  - Xóa `src/services/firestoreService.ts` và `src/firebase.ts`.
+- **Kiểm chứng:**
+  - `npm run lint` (`tsc --noEmit`): pass.
+  - `npm run build`: pass.
+
 ---
 
 ## Câu hỏi cho owner

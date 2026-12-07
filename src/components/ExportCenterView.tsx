@@ -13,7 +13,7 @@ import {
   listIncidentPhotos,
   logExportHistory,
   saveExportConfig,
-} from '../services/firestoreService';
+} from '../services/api';
 import type {
   ExportConfig,
   ExportFormat,

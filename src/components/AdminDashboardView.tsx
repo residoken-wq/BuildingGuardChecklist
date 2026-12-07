@@ -23,7 +23,7 @@ import {
   listIncidentPhotos,
   logExportHistory,
   seedSampleShiftData,
-} from '../services/firestoreService';
+} from '../services/api';
 import type {
   ExportConfig,
   IncidentPhoto,
@@ -502,7 +502,7 @@ export function AdminDashboardView({
             <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
               Khi bảo vệ ca ngày (trước 08:00) hoặc ca tối (trước 23:00) kiểm tra và nộp checklist, dữ liệu sẽ hiển thị tại đây.
             </p>
-            {isAdmin && reports.length === 0 && (
+            {!import.meta.env.PROD && isAdmin && reports.length === 0 && (
               <button
                 type="button"
                 disabled={seeding}

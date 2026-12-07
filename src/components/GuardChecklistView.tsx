@@ -33,7 +33,7 @@ import {
   submitShiftReport,
   summarizeItems,
   uploadIncidentPhoto,
-} from '../services/firestoreService';
+} from '../services/api';
 import type { ChecklistItemRecord, ExportConfig, IncidentPhoto, ShiftReport, ShiftType } from '../types';
 import {
   buildSingleReportSummaryText,

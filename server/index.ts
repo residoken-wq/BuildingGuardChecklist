@@ -5,6 +5,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { attachAuth, authCookieParser, createAuthRouter } from './auth';
 import { bootstrapAdmin, initDb } from './db';
+import { createApiRouter } from './routes/api';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -22,6 +23,16 @@ export function createApp() {
   });
 
   app.use('/api/auth', createAuthRouter());
+  app.use('/api', createApiRouter());
+
+  app.use((err: unknown, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (req.path.startsWith('/api/')) {
+      const msg = err instanceof Error ? err.message : 'Lỗi máy chủ nội bộ.';
+      res.status(400).json({ error: msg });
+      return;
+    }
+    next(err);
+  });
 
   if (fs.existsSync(distDir)) {
     app.use(express.static(distDir));

@@ -5,7 +5,7 @@ import {
   deleteReportRecipient,
   upsertGuardRoster,
   upsertReportRecipient,
-} from '../services/firestoreService';
+} from '../services/api';
 import type {
   AssignedShift,
   ExportFormat,
