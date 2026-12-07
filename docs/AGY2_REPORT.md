@@ -60,6 +60,20 @@
   - `npm run lint` (`tsc --noEmit`): pass.
   - `npm run build`: pass.
 
+### T5 — Gửi email qua SMTP
+- **Đã làm:**
+  - Cài `nodemailer`, `node-cron` (và `@types/*`).
+  - Tạo [server/mail.ts](file:///server/mail.ts) cấu hình SMTP qua env (`SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`), ghi toàn bộ lịch sử vào bảng `email_log` (`sent`/`failed`/`skipped`), template HTML tiếng Việt đọc tốt trên mobile.
+  - Tạo [server/cron.ts](file:///server/cron.ts) chạy lịch tổng hợp tự động theo `export_config` (daily/weekly/monthly) với múi giờ `Asia/Ho_Chi_Minh`.
+  - Gửi email mời đặt mật khẩu (bootstrap admin, tạo user/recipient), email đặt lại mật khẩu, cảnh báo tức thì async khi bảo vệ nộp báo cáo có `issueCount > 0` cho recipient `instant_issue`.
+  - Thêm các endpoint: `POST /api/email/send-report` (hỗ trợ đính kèm PDF base64 ≤10MB), `POST /api/email/test`, `GET /api/email/logs` (20 dòng gần nhất).
+  - Thay thế toàn bộ nút `mailto:` trong [src/components/AdminDashboardView.tsx](file:///src/components/AdminDashboardView.tsx), [src/components/ExportCenterView.tsx](file:///src/components/ExportCenterView.tsx), [src/components/ReportDetailModal.tsx](file:///src/components/ReportDetailModal.tsx) bằng gọi API gửi email thật (giữ nút Sao chép cho Zalo).
+  - Thêm nút "Gửi email thử" và bảng 20 dòng `email_log` gần nhất trong [src/components/RecipientsAdminView.tsx](file:///src/components/RecipientsAdminView.tsx).
+- **Kiểm chứng:**
+  - `npm run lint` (`tsc --noEmit`): pass.
+  - `npm run build`: pass.
+  - (Chưa gửi email thật vì không có thông tin SMTP thật — `isSmtpConfigured()` tự động ghi log `skipped` khi `SMTP_HOST` là placeholder).
+
 ---
 
 ## Câu hỏi cho owner

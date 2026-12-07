@@ -4,6 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { attachAuth, authCookieParser, createAuthRouter } from './auth';
+import { startScheduledJobs } from './cron';
 import { bootstrapAdmin, initDb } from './db';
 import { createApiRouter } from './routes/api';
 
@@ -52,6 +53,7 @@ const port = Number(process.env.PORT || 3001);
 if (process.env.NODE_ENV !== 'test') {
   const db = initDb();
   bootstrapAdmin(db);
+  startScheduledJobs();
   const app = createApp();
   app.listen(port, '0.0.0.0', () => {
     console.log(`Server listening on http://0.0.0.0:${port}`);

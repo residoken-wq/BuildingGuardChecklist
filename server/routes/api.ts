@@ -5,6 +5,7 @@ import multer from 'multer';
 import path from 'path';
 import { createPasswordToken, getDb, getUploadsDir } from '../db';
 import { getAppUrl, mapRecipientRow, requireAuth, requireRole, type AuthContextPayload } from '../auth';
+import { sendEmail, sendInstantIssueAlert, sendInviteEmail, wrapEmailHtml } from '../mail';
 import { evaluateOnTime, SHIFT_DEFINITIONS } from '../../src/constants/checklist';
 import type {
   AssignedShift,
@@ -233,6 +234,11 @@ export function createApiRouter() {
     const updated = db
       .prepare('SELECT * FROM shift_reports WHERE report_id = ?')
       .get(reportId) as DbShiftReportRow;
+    if (updated.issue_count > 0) {
+      sendInstantIssueAlert(updated, getAppUrl(req)).catch((err) => {
+        console.error('[mail] Instant issue alert error:', err);
+      });
+    }
     res.json(mapReportRow(updated));
   });
 
@@ -320,6 +326,11 @@ export function createApiRouter() {
     const updated = db
       .prepare('SELECT * FROM shift_reports WHERE report_id = ?')
       .get(reportId) as DbShiftReportRow;
+    if (updated.issue_count > 0) {
+      sendInstantIssueAlert(updated, getAppUrl(req)).catch((err) => {
+        console.error('[mail] Instant issue alert error:', err);
+      });
+    }
     res.json(mapReportRow(updated));
   });
 
@@ -653,6 +664,9 @@ export function createApiRouter() {
       const rawToken = createPasswordToken(db, userId, 'invite');
       inviteLink = `${getAppUrl(req)}/set-password?token=${rawToken}`;
       console.log(`[users] Invite link for ${email}: ${inviteLink}`);
+      sendInviteEmail(email, fullName || email, inviteLink).catch((err) => {
+        console.error('[users] Invite email error:', err);
+      });
     }
 
     res.status(existing ? 200 : 201).json({
@@ -766,7 +780,11 @@ export function createApiRouter() {
          VALUES (?, ?, NULL, ?, 'recipient', 'both', '', ?, ?, ?)`,
       ).run(userId, email, fullName || email, active ? 1 : 0, now, now);
       const rawToken = createPasswordToken(db, userId, 'invite');
-      console.log(`[recipients] Invite link for ${email}: ${getAppUrl(req)}/set-password?token=${rawToken}`);
+      const link = `${getAppUrl(req)}/set-password?token=${rawToken}`;
+      console.log(`[recipients] Invite link for ${email}: ${link}`);
+      sendInviteEmail(email, fullName || email, link).catch((err) => {
+        console.error('[recipients] Invite email error:', err);
+      });
     }
 
     const row = db
@@ -942,6 +960,98 @@ export function createApiRouter() {
       exportedByName: authUser.user.displayName,
       createdAt: now,
     } satisfies ExportHistoryRecord);
+  });
+
+  // ---------------- Email (SMTP) ----------------
+
+  router.post(
+    '/email/send-report',
+    requireRole('admin', 'recipient'),
+    express.json({ limit: '10mb' }),
+    async (req, res) => {
+      const subject =
+        typeof req.body?.subject === 'string' && req.body.subject.trim()
+          ? req.body.subject.trim().slice(0, 200)
+          : '[An Ninh Ca Trực] Báo cáo ca trực';
+      const bodyText =
+        typeof req.body?.bodyText === 'string' ? req.body.bodyText.slice(0, 20000) : '';
+      const pdfBase64 = typeof req.body?.pdfBase64 === 'string' ? req.body.pdfBase64 : '';
+      const pdfFilename =
+        typeof req.body?.pdfFilename === 'string' && req.body.pdfFilename.trim()
+          ? req.body.pdfFilename.trim().slice(0, 120)
+          : 'bao-cao-ca-truc.pdf';
+
+      let toEmails: string[] = Array.isArray(req.body?.toEmails)
+        ? req.body.toEmails
+            .filter((e: unknown): e is string => typeof e === 'string' && e.includes('@'))
+            .map((e: string) => e.trim().toLowerCase())
+        : [];
+
+      if (toEmails.length === 0) {
+        const rows = getDb()
+          .prepare('SELECT email FROM report_recipients WHERE active = 1')
+          .all() as { email: string }[];
+        toEmails = rows.map((r) => r.email);
+      }
+
+      if (toEmails.length === 0) {
+        res.status(400).json({ error: 'Chưa có người nhận email nào đang hoạt động.' });
+        return;
+      }
+
+      const attachments = pdfBase64
+        ? [
+            {
+              filename: pdfFilename,
+              content: Buffer.from(pdfBase64.replace(/^data:.*;base64,/, ''), 'base64'),
+              contentType: 'application/pdf',
+            },
+          ]
+        : undefined;
+
+      const htmlBody = `<pre style="white-space:pre-wrap;font-family:inherit;margin:0;">${bodyText
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')}</pre>`;
+      const html = wrapEmailHtml(subject, htmlBody, getAppUrl(req));
+
+      let sentCount = 0;
+      let skippedCount = 0;
+      let failedCount = 0;
+      for (const to of toEmails) {
+        const result = await sendEmail({ to, subject, html, text: bodyText, attachments });
+        if (result.ok) sentCount++;
+        else if (result.skipped) skippedCount++;
+        else failedCount++;
+      }
+
+      res.json({ ok: true, sentCount, skippedCount, failedCount });
+    },
+  );
+
+  router.post('/email/test', requireRole('admin'), async (req, res) => {
+    const to =
+      typeof req.body?.toEmail === 'string' && req.body.toEmail.includes('@')
+        ? req.body.toEmail.trim().toLowerCase()
+        : req.authUser!.user.email;
+    const result = await sendEmail({
+      to,
+      subject: '[An Ninh Ca Trực] Kiểm tra cấu hình SMTP',
+      html: wrapEmailHtml(
+        'Kiểm tra cấu hình SMTP thành công',
+        `<p>Email này được gửi thử từ trang quản trị <strong>An Ninh Ca Trực</strong>.</p>`,
+        getAppUrl(req),
+      ),
+      text: 'Kiểm tra cấu hình SMTP thành công.',
+    });
+    res.json(result);
+  });
+
+  router.get('/email/logs', requireRole('admin'), (_req, res) => {
+    const rows = getDb()
+      .prepare('SELECT id, to_email, subject, status, error, created_at FROM email_log ORDER BY id DESC LIMIT 20')
+      .all();
+    res.json(rows);
   });
 
   return router;

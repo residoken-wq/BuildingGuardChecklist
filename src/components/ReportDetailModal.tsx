@@ -18,12 +18,13 @@ import {
   adminUpdateReportFollowup,
   listIncidentPhotos,
   logExportHistory,
+  sendReportEmail,
 } from '../services/api';
 import type { ExportConfig, IncidentPhoto, ReportRecipient, ShiftReport } from '../types';
 import {
-  buildMailtoHref,
   buildSingleReportSummaryText,
   exportElementToPdf,
+  exportElementToPdfBase64,
   exportElementToPng,
 } from '../utils/exporter';
 import { formatDateVN, formatTimeHM, formatTimeHMS, labelShiftShort } from '../utils/format';
@@ -156,13 +157,44 @@ export function ReportDetailModal({
   const eligibleRecipients = recipients.filter(
     (r) => r.active && (r.scope === 'all' || (r.scope === 'issues_only' && report.issueCount > 0)),
   );
-  const mailtoHref = buildMailtoHref(
-    eligibleRecipients,
-    `[Checklist Bảo vệ] ${formatDateVN(report.date)} - ${labelShiftShort(report.shiftType)} (${
-      report.issueCount > 0 ? `${report.issueCount} bất thường` : 'Đạt 8/8'
-    })`,
-    buildSingleReportSummaryText(report, exportConfig.buildingName),
-  );
+  const [sendingEmail, setSendingEmail] = useState(false);
+
+  const handleSendEmail = async () => {
+    const toEmails = eligibleRecipients.map((r) => r.email);
+    if (toEmails.length === 0) {
+      setNotice('Không có người nhận phù hợp để gửi email.');
+      return;
+    }
+    setSendingEmail(true);
+    setNotice(null);
+    try {
+      const subject = `[Checklist Bảo vệ] ${formatDateVN(report.date)} - ${labelShiftShort(report.shiftType)} (${
+        report.issueCount > 0 ? `${report.issueCount} bất thường` : 'Đạt 8/8'
+      })`;
+      const bodyText = buildSingleReportSummaryText(report, exportConfig.buildingName);
+      const pdfBase64 = sheetRef.current
+        ? await exportElementToPdfBase64(sheetRef.current)
+        : undefined;
+      const res = await sendReportEmail({
+        toEmails,
+        subject,
+        bodyText,
+        pdfBase64,
+        pdfFilename: `Checklist_${report.date}_${report.shiftType}.pdf`,
+      });
+      if (res.sentCount > 0) {
+        setNotice(`Đã gửi email báo cáo tới ${res.sentCount} người nhận.`);
+      } else if (res.skippedCount > 0) {
+        setNotice('SMTP chưa cấu hình trên máy chủ.');
+      } else {
+        setNotice('Gửi email thất bại.');
+      }
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Không thể gửi email.');
+    } finally {
+      setSendingEmail(false);
+    }
+  };
 
   return (
     <div
@@ -231,13 +263,15 @@ export function ReportDetailModal({
               <Copy className="w-3.5 h-3.5" />
               Sao chép
             </button>
-            <a
-              href={mailtoHref}
-              className="min-h-[38px] px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap"
+            <button
+              type="button"
+              disabled={sendingEmail}
+              onClick={handleSendEmail}
+              className="min-h-[38px] px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-60"
             >
               <Mail className="w-3.5 h-3.5" />
-              Chuyển tiếp Email ({eligibleRecipients.length})
-            </a>
+              {sendingEmail ? 'Đang gửi...' : `Gửi Email (${eligibleRecipients.length})`}
+            </button>
           </div>
 
           <div className="text-xs font-medium">

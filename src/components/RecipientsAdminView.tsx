@@ -1,10 +1,13 @@
-import React, { useState } from 'react';
-import { Mail, Plus, Shield, Trash2, UserCheck, Users } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Mail, Plus, RefreshCw, Send, Shield, Trash2, UserCheck, Users } from 'lucide-react';
 import {
   deleteGuardRoster,
   deleteReportRecipient,
+  listEmailLogs,
+  sendTestEmail,
   upsertGuardRoster,
   upsertReportRecipient,
+  type EmailLogEntry,
 } from '../services/api';
 import type {
   AssignedShift,
@@ -43,6 +46,44 @@ export function RecipientsAdminView({ recipients, roster, onRefresh }: Recipient
   const [guardEmail, setGuardEmail] = useState('');
   const [guardName, setGuardName] = useState('');
   const [guardShift, setGuardShift] = useState<AssignedShift>('morning');
+
+  // SMTP test & logs
+  const [emailLogs, setEmailLogs] = useState<EmailLogEntry[]>([]);
+  const [testingSmtp, setTestingSmtp] = useState(false);
+  const [smtpNotice, setSmtpNotice] = useState<string | null>(null);
+
+  const loadLogs = async () => {
+    try {
+      const logs = await listEmailLogs();
+      setEmailLogs(logs);
+    } catch {
+      // Ignore if not admin
+    }
+  };
+
+  useEffect(() => {
+    loadLogs();
+  }, []);
+
+  const handleTestSmtp = async () => {
+    setTestingSmtp(true);
+    setSmtpNotice(null);
+    try {
+      const res = await sendTestEmail();
+      if (res.ok) {
+        setSmtpNotice('Đã gửi email thử thành công tới tài khoản quản trị.');
+      } else if (res.skipped) {
+        setSmtpNotice('SMTP chưa cấu hình (SMTP_HOST trống hoặc mặc định).');
+      } else {
+        setSmtpNotice(`Gửi email thử thất bại: ${res.error || 'Lỗi không xác định'}`);
+      }
+      await loadLogs();
+    } catch (err) {
+      setSmtpNotice(err instanceof Error ? err.message : 'Lỗi gửi email thử.');
+    } finally {
+      setTestingSmtp(false);
+    }
+  };
   const [savingGuard, setSavingGuard] = useState(false);
 
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -570,6 +611,90 @@ export function RecipientsAdminView({ recipients, roster, onRefresh }: Recipient
           </div>
         </div>
       )}
+
+      {/* SMTP Test & Email Log */}
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900">Cấu hình SMTP & Nhật ký gửi email</h3>
+            <p className="text-xs text-slate-500">Hiển thị 20 lần gửi email gần nhất từ máy chủ.</p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={loadLogs}
+              className="min-h-[40px] px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Làm mới
+            </button>
+            <button
+              type="button"
+              disabled={testingSmtp}
+              onClick={handleTestSmtp}
+              className="min-h-[40px] px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+            >
+              <Send className="w-3.5 h-3.5" />
+              {testingSmtp ? 'Đang gửi thử...' : 'Gửi email thử'}
+            </button>
+          </div>
+        </div>
+
+        {smtpNotice && (
+          <div className="mx-6 mt-4 px-3.5 py-2.5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-800">
+            {smtpNotice}
+          </div>
+        )}
+
+        {emailLogs.length === 0 ? (
+          <div className="p-8 text-center text-xs text-slate-500">Chưa có nhật ký gửi email nào.</div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200 text-slate-500">
+                  <th className="py-2.5 px-4 font-semibold">Thời gian</th>
+                  <th className="py-2.5 px-4 font-semibold">Người nhận</th>
+                  <th className="py-2.5 px-4 font-semibold">Tiêu đề</th>
+                  <th className="py-2.5 px-4 font-semibold">Trạng thái</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {emailLogs.map((log) => (
+                  <tr key={log.id} className="hover:bg-slate-50">
+                    <td className="py-2.5 px-4 font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                      {new Date(log.created_at).toLocaleString('vi-VN')}
+                    </td>
+                    <td className="py-2.5 px-4 font-mono text-[11px] text-slate-700">{log.to_email}</td>
+                    <td className="py-2.5 px-4 text-slate-700 max-w-xs truncate">{log.subject}</td>
+                    <td className="py-2.5 px-4 whitespace-nowrap">
+                      <span
+                        className={`font-medium ${
+                          log.status === 'sent'
+                            ? 'text-emerald-700'
+                            : log.status === 'skipped'
+                              ? 'text-amber-700'
+                              : 'text-red-700'
+                        }`}
+                        title={log.error || undefined}
+                      >
+                        {log.status === 'sent'
+                          ? 'Đã gửi'
+                          : log.status === 'skipped'
+                            ? 'Bỏ qua'
+                            : 'Lỗi'}
+                      </span>
+                      {log.error && (
+                        <span className="ml-1.5 text-[11px] text-slate-400">({log.error})</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

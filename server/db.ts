@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { sendInviteEmail } from './mail';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const rootDir = path.resolve(__dirname, '..');
@@ -145,6 +146,9 @@ export function bootstrapAdmin(db: Database.Database): { email: string; inviteLi
   );
   const inviteLink = `${appUrl}/set-password?token=${rawToken}`;
   console.log(`[bootstrap] Admin account created for ${adminEmail}. Set password link: ${inviteLink}`);
+  sendInviteEmail(adminEmail, 'Quản trị viên', inviteLink).catch((err) => {
+    console.error('[bootstrap] Failed to send admin invite email:', err);
+  });
   return { email: adminEmail, inviteLink };
 }
 

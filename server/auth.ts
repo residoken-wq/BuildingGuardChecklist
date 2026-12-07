@@ -4,6 +4,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import rateLimit from 'express-rate-limit';
 import jwt from 'jsonwebtoken';
 import { createPasswordToken, getDb, hashToken } from './db';
+import { sendResetPasswordEmail } from './mail';
 import type { AssignedShift, ReportRecipient, UserProfile, UserRole } from '../src/types';
 
 export const SESSION_COOKIE_NAME = 'gc_session';
@@ -252,6 +253,9 @@ export function createAuthRouter() {
         const rawToken = createPasswordToken(db, user.id, 'reset');
         const link = `${getAppUrl(req)}/set-password?token=${rawToken}`;
         console.log(`[auth] Password reset requested for ${user.email}: ${link}`);
+        sendResetPasswordEmail(user.email, user.display_name || user.email, link).catch((err) => {
+          console.error('[auth] Failed to send reset email:', err);
+        });
       }
     }
 

@@ -22,7 +22,7 @@ export async function exportElementToPng(element: HTMLElement, filenameBase: str
   triggerDownload(dataUrl, `${filenameBase}.png`);
 }
 
-export async function exportElementToPdf(element: HTMLElement, filenameBase: string): Promise<void> {
+async function buildPdfDoc(element: HTMLElement): Promise<jsPDF> {
   const dataUrl = await toPng(element, {
     pixelRatio: 2,
     backgroundColor: '#ffffff',
@@ -74,7 +74,19 @@ export async function exportElementToPdf(element: HTMLElement, filenameBase: str
     }
   }
 
+  return pdf;
+}
+
+export async function exportElementToPdf(element: HTMLElement, filenameBase: string): Promise<void> {
+  const pdf = await buildPdfDoc(element);
   pdf.save(`${filenameBase}.pdf`);
+}
+
+export async function exportElementToPdfBase64(element: HTMLElement): Promise<string> {
+  const pdf = await buildPdfDoc(element);
+  const dataUri = pdf.output('datauristring');
+  const commaIdx = dataUri.indexOf(',');
+  return commaIdx >= 0 ? dataUri.slice(commaIdx + 1) : dataUri;
 }
 
 export async function exportByFormat(
@@ -173,10 +185,4 @@ export function buildPeriodSummaryText(params: {
 
   lines.push('', '(Đính kèm tệp PDF / hình ảnh tổng hợp chi tiết từ hệ thống An Ninh Ca Trực)');
   return lines.join('\n');
-}
-
-export function buildMailtoHref(recipients: ReportRecipient[], subject: string, body: string): string {
-  const activeEmails = recipients.filter((r) => r.active).map((r) => r.email);
-  const to = activeEmails.join(',');
-  return `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
 }

@@ -272,3 +272,38 @@ export async function seedSampleShiftData(): Promise<number> {
   if (import.meta.env.PROD) return 0;
   return 0;
 }
+
+export interface EmailLogEntry {
+  id: number;
+  to_email: string;
+  subject: string;
+  status: 'sent' | 'failed' | 'skipped';
+  error: string;
+  created_at: string;
+}
+
+export async function sendReportEmail(params: {
+  toEmails: string[];
+  subject: string;
+  bodyText: string;
+  pdfBase64?: string;
+  pdfFilename?: string;
+}): Promise<{ ok: boolean; sentCount: number; skippedCount: number; failedCount: number }> {
+  return apiJson('/api/email/send-report', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}
+
+export async function sendTestEmail(
+  toEmail?: string,
+): Promise<{ ok: boolean; skipped?: boolean; error?: string }> {
+  return apiJson('/api/email/test', {
+    method: 'POST',
+    body: JSON.stringify({ toEmail }),
+  });
+}
+
+export async function listEmailLogs(): Promise<EmailLogEntry[]> {
+  return apiJson<EmailLogEntry[]>('/api/email/logs');
+}
