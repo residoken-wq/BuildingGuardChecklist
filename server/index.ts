@@ -20,9 +20,10 @@ export function createApp() {
   // per-user IP allowlist and the login rate limit rely on. Override with TRUST_PROXY.
   const trustProxy = process.env.TRUST_PROXY ?? '1';
   app.set('trust proxy', /^\d+$/.test(trustProxy) ? Number(trustProxy) : trustProxy);
-  // /api/email/send-report carries a base64 PDF and has its own 10mb parser.
+  // Routes that carry a base64 PDF have their own larger JSON parser.
   const jsonParser = express.json({ limit: '1mb' });
-  app.use((req, res, next) => (req.path === '/api/email/send-report' ? next() : jsonParser(req, res, next)));
+  const ownParser = (p: string) => p === '/api/email/send-report' || /^\/api\/reports\/[^/]+\/email$/.test(p);
+  app.use((req, res, next) => (ownParser(req.path) ? next() : jsonParser(req, res, next)));
   app.use(authCookieParser);
   app.use(attachAuth);
 

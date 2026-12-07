@@ -105,6 +105,8 @@ export interface UserProfile {
 
 export interface ExportConfig {
   autoExportOnSubmit: boolean;
+  /** Email summary + PDF to the recipient list when a guard submits. */
+  emailOnSubmit: boolean;
   defaultFormat: ExportFormat;
   dailySummaryEnabled: boolean;
   dailySummaryTime: string;

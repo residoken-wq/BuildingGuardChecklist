@@ -124,6 +124,7 @@ export const SHIFT_DEFINITIONS: Record<ShiftType, ShiftMeta> = {
 
 export const DEFAULT_EXPORT_CONFIG: ExportConfig = {
   autoExportOnSubmit: false,
+  emailOnSubmit: true,
   defaultFormat: 'pdf',
   dailySummaryEnabled: true,
   dailySummaryTime: '23:15',

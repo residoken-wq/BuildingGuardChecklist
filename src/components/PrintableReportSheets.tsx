@@ -1,7 +1,7 @@
 import React from 'react';
 import { itemNumber, reportItemRows, reportItemTitle, SHIFT_DEFINITIONS } from '../constants/checklist';
-import type { IncidentPhoto, PeriodType, ShiftReport } from '../types';
-import { formatDateVN, formatTimeHM, formatTimeHMS, labelShiftShort } from '../utils/format';
+import type { IncidentPhoto, PeriodType, ShiftReport, ShiftType } from '../types';
+import { formatDateISO, formatDateVN, formatTimeHM, formatTimeHMS, labelShiftShort } from '../utils/format';
 
 interface SingleSheetProps {
   report: ShiftReport;
@@ -177,10 +177,145 @@ interface PeriodSheetProps {
   photosByReport: Record<string, IncidentPhoto[]>;
   expectedShifts: number;
   exportedBy: string;
+  /** All dates of the period; monthly reports use them for the day-by-day compliance table. */
+  dates?: string[];
+}
+
+const SHIFT_ORDER: ShiftType[] = ['morning', 'evening'];
+
+function shiftCellText(r: ShiftReport | undefined, date: string, today: string): { text: string; color: string } {
+  if (!r) return date > today ? { text: '—', color: 'text-slate-400' } : { text: 'Không có báo cáo', color: 'text-red-700' };
+  if (r.status !== 'submitted') return { text: 'Chưa nộp', color: 'text-amber-700' };
+  return r.onTime ? { text: 'Đúng hạn', color: 'text-emerald-700' } : { text: 'Trễ hạn', color: 'text-amber-700' };
+}
+
+/** Monthly view: one row per day, one column group per shift, so missing shifts stand out. */
+function MonthlyComplianceTable({ dates, reports }: { dates: string[]; reports: ShiftReport[] }) {
+  const today = formatDateISO(new Date());
+  const byKey = new Map<string, ShiftReport>();
+  for (const r of reports) {
+    const key = `${r.date}_${r.shiftType}`;
+    const prev = byKey.get(key);
+    // Prefer the submitted report when several guards worked the same shift.
+    if (!prev || (prev.status !== 'submitted' && r.status === 'submitted')) byKey.set(key, r);
+  }
+  return (
+    <table className="w-full border-collapse border border-slate-800 text-[11px] mb-6">
+      <thead>
+        <tr className="bg-slate-100 text-slate-900">
+          <th rowSpan={2} className="border border-slate-800 px-2 py-1.5 text-left font-semibold w-20">Ngày</th>
+          {SHIFT_ORDER.map((t) => (
+            <th key={t} colSpan={3} className="border border-slate-800 px-2 py-1.5 font-semibold">
+              {labelShiftShort(t)} · hạn {SHIFT_DEFINITIONS[t].deadlineLabel}
+            </th>
+          ))}
+        </tr>
+        <tr className="bg-slate-50 text-slate-700">
+          {SHIFT_ORDER.map((t) => (
+            <React.Fragment key={t}>
+              <th className="border border-slate-800 px-2 py-1 text-left font-medium">Bảo vệ</th>
+              <th className="border border-slate-800 px-2 py-1 text-center font-medium">Tình trạng</th>
+              <th className="border border-slate-800 px-2 py-1 text-center font-medium">Bất thường</th>
+            </React.Fragment>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {dates.map((d) => (
+          <tr key={d}>
+            <td className="border border-slate-800 px-2 py-1 font-mono">{formatDateVN(d)}</td>
+            {SHIFT_ORDER.map((t) => {
+              const r = byKey.get(`${d}_${t}`);
+              const cell = shiftCellText(r, d, today);
+              return (
+                <React.Fragment key={t}>
+                  <td className="border border-slate-800 px-2 py-1">{r?.guardName || ''}</td>
+                  <td className={`border border-slate-800 px-2 py-1 text-center font-semibold ${cell.color}`}>
+                    {cell.text}
+                    {r?.submittedAt ? <span className="font-normal font-mono text-slate-600"> {formatTimeHM(r.submittedAt)}</span> : null}
+                  </td>
+                  <td className={`border border-slate-800 px-2 py-1 text-center font-mono ${r && r.issueCount > 0 ? 'text-red-700 font-semibold' : ''}`}>
+                    {r ? r.issueCount : ''}
+                  </td>
+                </React.Fragment>
+              );
+            })}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+/** Per-guard totals for the period. */
+function GuardStatsTable({ reports }: { reports: ShiftReport[] }) {
+  const stats = new Map<string, { name: string; shifts: number; onTime: number; late: number; open: number; issues: number }>();
+  for (const r of reports) {
+    const s = stats.get(r.guardUid) || { name: r.guardName, shifts: 0, onTime: 0, late: 0, open: 0, issues: 0 };
+    s.shifts++;
+    if (r.status !== 'submitted') s.open++;
+    else if (r.onTime) s.onTime++;
+    else s.late++;
+    s.issues += r.issueCount;
+    stats.set(r.guardUid, s);
+  }
+  const rows = [...stats.values()].sort((a, b) => b.shifts - a.shifts || a.name.localeCompare(b.name, 'vi'));
+  return (
+    <table className="w-full border-collapse border border-slate-800 text-xs mb-6">
+      <thead>
+        <tr className="bg-slate-100 text-slate-900">
+          <th className="border border-slate-800 px-2.5 py-2 text-left font-semibold">Bảo vệ</th>
+          <th className="border border-slate-800 px-2.5 py-2 text-center font-semibold">Số ca</th>
+          <th className="border border-slate-800 px-2.5 py-2 text-center font-semibold">Đúng hạn</th>
+          <th className="border border-slate-800 px-2.5 py-2 text-center font-semibold">Trễ hạn</th>
+          <th className="border border-slate-800 px-2.5 py-2 text-center font-semibold">Chưa nộp</th>
+          <th className="border border-slate-800 px-2.5 py-2 text-center font-semibold">Tỷ lệ đúng hạn</th>
+          <th className="border border-slate-800 px-2.5 py-2 text-center font-semibold">Mục bất thường</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.length === 0 ? (
+          <tr>
+            <td colSpan={7} className="border border-slate-800 px-3 py-4 text-center text-slate-500">Chưa có dữ liệu.</td>
+          </tr>
+        ) : (
+          rows.map((s) => {
+            const done = s.onTime + s.late;
+            return (
+              <tr key={s.name + s.shifts}>
+                <td className="border border-slate-800 px-2.5 py-1.5">{s.name}</td>
+                <td className="border border-slate-800 px-2.5 py-1.5 text-center font-mono">{s.shifts}</td>
+                <td className="border border-slate-800 px-2.5 py-1.5 text-center font-mono text-emerald-700">{s.onTime}</td>
+                <td className="border border-slate-800 px-2.5 py-1.5 text-center font-mono text-amber-700">{s.late}</td>
+                <td className="border border-slate-800 px-2.5 py-1.5 text-center font-mono">{s.open}</td>
+                <td className="border border-slate-800 px-2.5 py-1.5 text-center font-mono">
+                  {done ? `${Math.round((s.onTime / done) * 100)}%` : '—'}
+                </td>
+                <td className={`border border-slate-800 px-2.5 py-1.5 text-center font-mono ${s.issues ? 'text-red-700 font-semibold' : ''}`}>
+                  {s.issues}
+                </td>
+              </tr>
+            );
+          })
+        )}
+      </tbody>
+    </table>
+  );
 }
 
 export const PeriodSummaryPrintSheet = React.forwardRef<HTMLDivElement, PeriodSheetProps>(
-  ({ periodLabel, buildingName, reports, photosByReport, expectedShifts, exportedBy }, ref) => {
+  ({ periodType, periodLabel, buildingName, reports, photosByReport, expectedShifts, exportedBy, dates }, ref) => {
+    const isMonthly = periodType === 'monthly' && Boolean(dates?.length);
+    const today = formatDateISO(new Date());
+    // Shifts that should exist by now but have no report at all.
+    const missingShifts = isMonthly
+      ? dates!
+          .filter((d) => d <= today)
+          .reduce(
+            (acc, d) => acc + SHIFT_ORDER.filter((t) => !reports.some((r) => r.date === d && r.shiftType === t)).length,
+            0,
+          )
+      : 0;
     const submitted = reports.filter((r) => r.status === 'submitted');
     const onTimeCount = submitted.filter((r) => r.onTime).length;
     const totalIssues = reports.reduce((acc, r) => acc + r.issueCount, 0);
@@ -222,7 +357,7 @@ export const PeriodSummaryPrintSheet = React.forwardRef<HTMLDivElement, PeriodSh
           <div>
             <p className="text-xs font-semibold text-slate-500">{buildingName}</p>
             <h1 className="text-xl font-bold text-slate-900 mt-1">
-              Báo cáo tổng hợp Checklist Bảo vệ
+              {isMonthly ? 'Báo cáo tổng hợp tháng · Checklist Bảo vệ' : 'Báo cáo tổng hợp Checklist Bảo vệ'}
             </h1>
             <p className="text-sm font-medium text-slate-700 mt-1">Kỳ tổng hợp: {periodLabel}</p>
           </div>
@@ -258,9 +393,22 @@ export const PeriodSummaryPrintSheet = React.forwardRef<HTMLDivElement, PeriodSh
           </div>
         </div>
 
-        {/* Shift Compliance Table */}
-        <h2 className="text-sm font-bold text-slate-900 mb-2">1. Bảng tổng hợp các ca trực</h2>
-        <table className="w-full border-collapse border border-slate-800 text-xs mb-6">
+        {isMonthly && (
+          <>
+            <p className="text-xs text-slate-700 -mt-3 mb-5">
+              Ca không có báo cáo (đến hôm nay): <span className={`font-semibold font-mono ${missingShifts ? 'text-red-700' : 'text-emerald-700'}`}>{missingShifts}</span>
+              {' · '}Đã nộp trễ hạn: <span className="font-semibold font-mono text-amber-700">{submitted.length - onTimeCount}</span>
+            </p>
+            <h2 className="text-sm font-bold text-slate-900 mb-2">1. Tình trạng nộp báo cáo theo ngày</h2>
+            <MonthlyComplianceTable dates={dates!} reports={reports} />
+            <h2 className="text-sm font-bold text-slate-900 mb-2">2. Thống kê theo bảo vệ</h2>
+            <GuardStatsTable reports={reports} />
+          </>
+        )}
+
+        {/* Shift Compliance Table (daily / weekly) */}
+        {!isMonthly && <h2 className="text-sm font-bold text-slate-900 mb-2">1. Bảng tổng hợp các ca trực</h2>}
+        {!isMonthly && <table className="w-full border-collapse border border-slate-800 text-xs mb-6">
           <thead>
             <tr className="bg-slate-100 text-slate-900">
               <th className="border border-slate-800 px-2.5 py-2 text-left font-semibold">Ngày</th>
@@ -315,11 +463,11 @@ export const PeriodSummaryPrintSheet = React.forwardRef<HTMLDivElement, PeriodSh
               ))
             )}
           </tbody>
-        </table>
+        </table>}
 
         {/* Incident Log Section */}
         <h2 className="text-sm font-bold text-slate-900 mb-2">
-          2. Chi tiết sự cố bất thường ({issueEntries.length})
+          {isMonthly ? '3' : '2'}. Chi tiết sự cố bất thường ({issueEntries.length})
         </h2>
         {issueEntries.length === 0 ? (
           <p className="text-xs text-slate-600 border border-slate-200 rounded p-3">

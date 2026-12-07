@@ -8,6 +8,7 @@ import { getAppUrl, mapRecipientRow, requireAuth, requireRole, type AuthContextP
 import { getClientIp, isIpAllowed, parseAllowList } from '../ipAllow';
 import { isPlaceholderEmail, makePlaceholderEmail, normalizePhone, publicEmail } from '../phone';
 import { ACTIVITY_RETENTION_DAYS, logActivity } from '../activity';
+import { claimSubmitEmail, deliverSubmitEmail, isEmailOnSubmitEnabled, queueSubmitEmail } from '../submitEmail';
 import { getAllShiftSettings, resetShiftSettings, saveShiftSettings, validateShiftSettings } from '../shiftConfig';
 import bcrypt from 'bcryptjs';
 import { isSmtpConfigured, sendEmail, sendInstantIssueAlert, sendInviteEmail, wrapEmailHtml } from '../mail';
@@ -393,12 +394,60 @@ export function createApiRouter() {
       target: reportId,
       detail: `${date} · ${shiftLabel} · ${summary.completedCount}/${items.length} mục · ${summary.issueCount} sự cố · ${onTime ? 'đúng hạn' : 'trễ hạn'}`,
     });
-    if (updated.issue_count > 0) {
+    // Email summary + PDF to the recipient list: the device uploads the PDF to /email next;
+    // the cron fallback sends without it if that never arrives. That email already covers
+    // issues, so the separate instant alert is only used when this feature is turned off.
+    const emailPending = queueSubmitEmail(reportId, updated.issue_count);
+    if (!isEmailOnSubmitEnabled() && updated.issue_count > 0) {
       sendInstantIssueAlert(updated, getAppUrl(req)).catch((err) => {
         console.error('[mail] Instant issue alert error:', err);
       });
     }
-    res.json(mapReportRow(updated));
+    res.json({ ...mapReportRow(updated), emailPending });
+  });
+
+  /** The submitting device sends the report PDF; the server emails it with the summary. */
+  router.post('/reports/:id/email', requireAuth, express.json({ limit: '15mb' }), async (req, res) => {
+    const authUser = req.authUser!;
+    const reportId = req.params.id;
+    const report = getDb()
+      .prepare('SELECT guard_uid, status, submit_email_status FROM shift_reports WHERE report_id = ?')
+      .get(reportId) as { guard_uid: string; status: string; submit_email_status: string } | undefined;
+    if (!report) {
+      res.status(404).json({ error: 'Không tìm thấy báo cáo.' });
+      return;
+    }
+    if (authUser.role !== 'admin' && report.guard_uid !== authUser.user.uid) {
+      res.status(403).json({ error: 'Bạn không có quyền gửi email cho báo cáo này.' });
+      return;
+    }
+    if (report.status !== 'submitted') {
+      res.status(400).json({ error: 'Báo cáo chưa được nộp.' });
+      return;
+    }
+    // Already sent (or not queued): answer OK so the device does not retry.
+    if (!claimSubmitEmail(reportId)) {
+      res.json({ ok: true, alreadyHandled: true, status: report.submit_email_status });
+      return;
+    }
+
+    const pdfBase64 = typeof req.body?.pdfBase64 === 'string' ? req.body.pdfBase64.replace(/^data:.*;base64,/, '') : '';
+    const filename =
+      typeof req.body?.pdfFilename === 'string' && /^[\w.\- ]{1,120}\.pdf$/i.test(req.body.pdfFilename.trim())
+        ? req.body.pdfFilename.trim()
+        : `bao-cao-${reportId}.pdf`;
+    const content = pdfBase64 ? Buffer.from(pdfBase64, 'base64') : null;
+    const pdf = content && content.subarray(0, 5).toString() === '%PDF-' ? { filename, content, contentType: 'application/pdf' } : undefined;
+
+    const result = await deliverSubmitEmail(reportId, getAppUrl(req), pdf);
+    logActivity(req, {
+      action: 'email.submit-report',
+      target: reportId,
+      detail: `Gửi ${result.sentCount}/${result.recipientCount}${pdf ? ' (kèm PDF)' : ' (không có PDF)'}${
+        result.skippedCount ? `, bỏ qua ${result.skippedCount}` : ''
+      }${result.failedCount ? `, lỗi ${result.failedCount}` : ''}`,
+    });
+    res.json({ ok: true, ...result, withPdf: Boolean(pdf) });
   });
 
   router.patch('/reports/:id/followup', requireRole('admin'), (req, res) => {
@@ -918,6 +967,7 @@ export function createApiRouter() {
   router.get('/export-config', requireAuth, (_req, res) => {
     const row = getDb().prepare('SELECT * FROM export_config WHERE id = 1').get() as {
       auto_export_on_submit: number;
+      email_on_submit: number;
       default_format: ExportFormat;
       daily_summary_enabled: number;
       daily_summary_time: string;
@@ -931,6 +981,7 @@ export function createApiRouter() {
 
     const config: ExportConfig = {
       autoExportOnSubmit: Boolean(row.auto_export_on_submit),
+      emailOnSubmit: Boolean(row.email_on_submit),
       defaultFormat: row.default_format,
       dailySummaryEnabled: Boolean(row.daily_summary_enabled),
       dailySummaryTime: row.daily_summary_time,
@@ -955,6 +1006,7 @@ export function createApiRouter() {
       .prepare(
         `UPDATE export_config SET
           auto_export_on_submit = ?,
+          email_on_submit = ?,
           default_format = ?,
           daily_summary_enabled = ?,
           daily_summary_time = ?,
@@ -968,6 +1020,7 @@ export function createApiRouter() {
       )
       .run(
         b.autoExportOnSubmit ? 1 : 0,
+        b.emailOnSubmit !== false ? 1 : 0,
         defaultFormat,
         b.dailySummaryEnabled !== false ? 1 : 0,
         typeof b.dailySummaryTime === 'string' ? b.dailySummaryTime.slice(0, 10) : '23:15',
@@ -984,6 +1037,7 @@ export function createApiRouter() {
 
     res.json({
       autoExportOnSubmit: Boolean(b.autoExportOnSubmit),
+      emailOnSubmit: b.emailOnSubmit !== false,
       defaultFormat,
       dailySummaryEnabled: b.dailySummaryEnabled !== false,
       dailySummaryTime: typeof b.dailySummaryTime === 'string' ? b.dailySummaryTime : '23:15',

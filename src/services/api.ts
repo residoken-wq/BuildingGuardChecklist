@@ -105,8 +105,8 @@ export async function submitShiftReport(params: {
   guardEmail: string;
   items: ChecklistItemRecord[];
   isExisting: boolean;
-}): Promise<ShiftReport> {
-  return apiJson<ShiftReport>(`/api/reports/${encodeURIComponent(params.reportId)}/submit`, {
+}): Promise<ShiftReport & { emailPending?: boolean }> {
+  return apiJson<ShiftReport & { emailPending?: boolean }>(`/api/reports/${encodeURIComponent(params.reportId)}/submit`, {
     method: 'POST',
     body: JSON.stringify({
       date: params.date,
@@ -320,6 +320,18 @@ export async function sendReportEmail(params: {
   return apiJson('/api/email/send-report', {
     method: 'POST',
     body: JSON.stringify(params),
+  });
+}
+
+/** After submit: hands the report PDF to the server, which emails it to the recipient list. */
+export async function sendSubmittedReportEmail(
+  reportId: string,
+  pdfBase64: string,
+  pdfFilename: string,
+): Promise<{ ok: boolean; alreadyHandled?: boolean; recipientCount?: number; sentCount?: number; skippedCount?: number; failedCount?: number }> {
+  return apiJson(`/api/reports/${encodeURIComponent(reportId)}/email`, {
+    method: 'POST',
+    body: JSON.stringify({ pdfBase64, pdfFilename }),
   });
 }
 
