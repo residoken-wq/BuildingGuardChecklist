@@ -6,6 +6,8 @@ import path from 'path';
 import { createPasswordToken, getDb, getUploadsDir } from '../db';
 import { getAppUrl, mapRecipientRow, requireAuth, requireRole, type AuthContextPayload } from '../auth';
 import { getClientIp, isIpAllowed, parseAllowList } from '../ipAllow';
+import { isPlaceholderEmail, makePlaceholderEmail, normalizePhone, publicEmail } from '../phone';
+import bcrypt from 'bcryptjs';
 import { isSmtpConfigured, sendEmail, sendInstantIssueAlert, sendInviteEmail, wrapEmailHtml } from '../mail';
 import { evaluateOnTime, SHIFT_DEFINITIONS } from '../../src/constants/checklist';
 import type {
@@ -599,15 +601,20 @@ export function createApiRouter() {
    */
   router.post('/users', requireRole('admin'), (req, res) => {
     const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
-    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 200) {
+    const hasPhone = typeof req.body?.phone === 'string' && req.body.phone.trim() !== '';
+    if (!email && !hasPhone) {
+      res.status(400).json({ error: 'Cần nhập email hoặc số điện thoại.' });
+      return;
+    }
+    if (email && (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 200 || isPlaceholderEmail(email))) {
       res.status(400).json({ error: 'Email không hợp lệ.' });
       return;
     }
 
     const db = getDb();
-    const existing = db.prepare('SELECT * FROM users WHERE lower(email) = ?').get(email) as
-      | DbUserListRow
-      | undefined;
+    const existing = email
+      ? (db.prepare('SELECT * FROM users WHERE lower(email) = ?').get(email) as DbUserListRow | undefined)
+      : undefined;
 
     if (existing) {
       const result = applyUserUpdate(req, existing, req.body);
@@ -624,16 +631,28 @@ export function createApiRouter() {
       res.status(400).json({ error: fields.error });
       return;
     }
+    // Phone-only accounts cannot receive an invite: the admin must give them a starting password.
+    if (!email && !fields.passwordHash) {
+      res.status(400).json({ error: 'Tài khoản chỉ có số điện thoại cần mật khẩu ban đầu (tối thiểu 8 ký tự).' });
+      return;
+    }
+    const phoneOwner = findPhoneOwner(fields.phone, null);
+    if (phoneOwner) {
+      res.status(400).json({ error: `Số điện thoại ${fields.phone} đã thuộc tài khoản khác.` });
+      return;
+    }
     const userId = crypto.randomUUID();
+    const storedEmail = email || makePlaceholderEmail();
     const now = new Date().toISOString();
     db.prepare(
       `INSERT INTO users (id, email, password_hash, display_name, role, assigned_shift, phone, active,
                           allowed_ips, created_at, updated_at)
-       VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       userId,
-      email,
-      fields.displayName || email,
+      storedEmail,
+      fields.passwordHash,
+      fields.displayName || email || fields.phone,
       fields.role,
       fields.assignedShift,
       fields.phone,
@@ -643,7 +662,8 @@ export function createApiRouter() {
       now,
     );
 
-    const inviteLink = issueInvite(req, userId, email, fields.displayName || email);
+    // With a password set by the admin there is nothing to accept: no invite email.
+    const inviteLink = fields.passwordHash ? null : issueInvite(req, userId, email, fields.displayName || email);
     res.status(201).json({ ...getUserDto(userId), inviteLink });
   });
 
@@ -669,6 +689,10 @@ export function createApiRouter() {
       .get(req.params.id) as { id: string; email: string; display_name: string } | undefined;
     if (!user) {
       res.status(404).json({ error: 'Không tìm thấy tài khoản.' });
+      return;
+    }
+    if (isPlaceholderEmail(user.email)) {
+      res.status(400).json({ error: 'Tài khoản không có email. Hãy đặt mật khẩu mới trong phần Sửa tài khoản.' });
       return;
     }
     const inviteLink = issueInvite(req, user.id, user.email, user.display_name || user.email);
@@ -1082,9 +1106,9 @@ function mapUserRow(r: DbUserListRow) {
   return {
     rosterId: r.id,
     id: r.id,
-    email: r.email,
-    fullName: r.display_name || r.email,
-    displayName: r.display_name || r.email,
+    email: publicEmail(r.email),
+    fullName: r.display_name || publicEmail(r.email) || r.phone,
+    displayName: r.display_name || publicEmail(r.email) || r.phone,
     role: r.role,
     assignedShift: r.assigned_shift,
     phone: r.phone,
@@ -1109,6 +1133,14 @@ function getUserDto(userId: string) {
   return mapUserRow(row);
 }
 
+function findPhoneOwner(phone: string, excludeId: string | null): string | null {
+  if (!phone) return null;
+  const row = getDb()
+    .prepare('SELECT id FROM users WHERE phone = ? AND id != ?')
+    .get(phone, excludeId ?? '') as { id: string } | undefined;
+  return row?.id ?? null;
+}
+
 function countActiveAdmins(db: ReturnType<typeof getDb>, excludeId: string): number {
   const row = db
     .prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'admin' AND active = 1 AND id != ?")
@@ -1117,6 +1149,8 @@ function countActiveAdmins(db: ReturnType<typeof getDb>, excludeId: string): num
 }
 
 interface UserFields {
+  /** bcrypt hash when the request sets a new password, else null (keep current). */
+  passwordHash: string | null;
   displayName: string;
   role: UserRole;
   assignedShift: AssignedShift;
@@ -1142,11 +1176,25 @@ function readUserFields(body: Record<string, unknown> | undefined, current: DbUs
     allowedIps = parsed.normalized;
   }
 
+  let phone = current?.phone || '';
+  if (b.phone !== undefined) {
+    const normalized = normalizePhone(b.phone);
+    if (normalized === null) return { error: 'Số điện thoại không hợp lệ (ví dụ: 0912345678).' };
+    phone = normalized;
+  }
+
+  let passwordHash: string | null = null;
+  if (typeof b.password === 'string' && b.password !== '') {
+    if (b.password.length < 8 || b.password.length > 128) return { error: 'Mật khẩu phải từ 8 đến 128 ký tự.' };
+    passwordHash = bcrypt.hashSync(b.password, 10);
+  }
+
   return {
+    passwordHash,
     displayName: name !== undefined ? name.trim().slice(0, 100) : current?.display_name || '',
     role: role ?? current?.role ?? 'guard',
     assignedShift: shift ?? current?.assigned_shift ?? 'both',
-    phone: typeof b.phone === 'string' ? b.phone.trim().slice(0, 30) : current?.phone || '',
+    phone,
     active: typeof b.active === 'boolean' ? b.active : current ? Boolean(current.active) : true,
     allowedIps,
   };
@@ -1169,6 +1217,12 @@ function applyUserUpdate(
       error: `Danh sách IP phải có IP hiện tại của bạn (${getClientIp(req)}), nếu không bạn sẽ tự khóa mình.`,
     };
   }
+  if (findPhoneOwner(fields.phone, existing.id)) {
+    return { error: `Số điện thoại ${fields.phone} đã thuộc tài khoản khác.` };
+  }
+  if (!fields.phone && isPlaceholderEmail(existing.email)) {
+    return { error: 'Tài khoản không có email nên phải giữ số điện thoại để đăng nhập.' };
+  }
   const losesAdmin = existing.role === 'admin' && existing.active && (fields.role !== 'admin' || !fields.active);
   if (losesAdmin && countActiveAdmins(db, existing.id) === 0) {
     return { error: 'Phải còn ít nhất một quản trị viên đang hoạt động.' };
@@ -1187,6 +1241,9 @@ function applyUserUpdate(
     new Date().toISOString(),
     existing.id,
   );
+  if (fields.passwordHash) {
+    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(fields.passwordHash, existing.id);
+  }
   return { user: getUserDto(existing.id) };
 }
 

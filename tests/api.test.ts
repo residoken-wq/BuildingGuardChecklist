@@ -4,6 +4,7 @@ import { createEmptyItems } from '../src/constants/checklist';
 import { bootstrapAdmin, closeDb, initDb } from '../server/db';
 import { createApp } from '../server/index';
 import { isIpAllowed, parseAllowList } from '../server/ipAllow';
+import { normalizePhone } from '../server/phone';
 
 describe('BuildingGuardChecklist API & RBAC', () => {
   const app = createApp();
@@ -316,5 +317,79 @@ describe('BuildingGuardChecklist API & RBAC', () => {
       .send({ role: 'recipient' });
     expect(demoted.status).toBe(200);
     expect((await request(app).get('/api/users').set('Cookie', admin2Cookie)).status).toBe(403);
+  });
+
+  it('normalizes Vietnamese phone numbers', () => {
+    expect(normalizePhone('0912 345 678')).toBe('0912345678');
+    expect(normalizePhone('+84 912.345.678')).toBe('0912345678');
+    expect(normalizePhone('84912345678')).toBe('0912345678');
+    expect(normalizePhone('')).toBe('');
+    expect(normalizePhone('12345')).toBeNull();
+    expect(normalizePhone('abc')).toBeNull();
+  });
+
+  it('guard logs in with phone + password; phone-only accounts need a starting password', async () => {
+    const noPassword = await request(app)
+      .post('/api/users')
+      .set('Cookie', adminCookie)
+      .send({ phone: '0900000001', fullName: 'Bảo vệ Test 03', role: 'guard' });
+    expect(noPassword.status).toBe(400);
+
+    const created = await request(app)
+      .post('/api/users')
+      .set('Cookie', adminCookie)
+      .send({ phone: '+84 900 000 001', fullName: 'Bảo vệ Test 03', role: 'guard', assignedShift: 'evening', password: 'PhonePass123' });
+    expect(created.status).toBe(201);
+    expect(created.body.phone).toBe('0900000001');
+    expect(created.body.email).toBe('');
+    expect(created.body.hasPassword).toBe(true);
+    expect(created.body.inviteLink).toBeNull();
+
+    const dup = await request(app)
+      .post('/api/users')
+      .set('Cookie', adminCookie)
+      .send({ phone: '0900000001', fullName: 'Trùng số', password: 'PhonePass123' });
+    expect(dup.status).toBe(400);
+
+    const login = await request(app)
+      .post('/api/auth/login')
+      .send({ email: '0900 000 001', password: 'PhonePass123' });
+    expect(login.status).toBe(200);
+    expect(login.body.role).toBe('guard');
+    expect(login.body.user.email).toBe('');
+    const phoneCookie = login.headers['set-cookie'][0];
+
+    const wrong = await request(app).post('/api/auth/login').send({ email: '0900000001', password: 'nope-nope' });
+    expect(wrong.status).toBe(401);
+
+    // Report created by a phone-only guard carries no fake email
+    const items = createEmptyItems().map((it) => ({ ...it, status: 'ok' as const }));
+    const draft = await request(app)
+      .put(`/api/reports/2026-12-08_evening_${created.body.id}/draft`)
+      .set('Cookie', phoneCookie)
+      .send({ date: '2026-12-08', shiftType: 'evening', items });
+    expect(draft.status).toBe(200);
+    expect(draft.body.guardEmail).toBe('');
+
+    // Admin resets the password (no email to send a reset link to)
+    const reset = await request(app)
+      .patch(`/api/users/${created.body.id}`)
+      .set('Cookie', adminCookie)
+      .send({ password: 'NewPhonePass456' });
+    expect(reset.status).toBe(200);
+    expect((await request(app).post('/api/auth/login').send({ email: '0900000001', password: 'PhonePass123' })).status).toBe(401);
+    expect((await request(app).post('/api/auth/login').send({ email: '0900000001', password: 'NewPhonePass456' })).status).toBe(200);
+
+    // A phone-only account must keep its phone; invites are refused
+    const dropPhone = await request(app).patch(`/api/users/${created.body.id}`).set('Cookie', adminCookie).send({ phone: '' });
+    expect(dropPhone.status).toBe(400);
+    const invite = await request(app).post(`/api/users/${created.body.id}/invite`).set('Cookie', adminCookie);
+    expect(invite.status).toBe(400);
+
+    // An email account can also get a phone and then log in with either
+    const g1Id = await userIdByEmail('test01@example.com');
+    expect((await request(app).patch(`/api/users/${g1Id}`).set('Cookie', adminCookie).send({ phone: '0900000001' })).status).toBe(400);
+    expect((await request(app).patch(`/api/users/${g1Id}`).set('Cookie', adminCookie).send({ phone: '0900000002' })).status).toBe(200);
+    expect((await request(app).post('/api/auth/login').send({ email: '0900000002', password: 'GuardPassword123!' })).status).toBe(200);
   });
 });

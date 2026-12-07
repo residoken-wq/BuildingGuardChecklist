@@ -6,6 +6,7 @@ import jwt from 'jsonwebtoken';
 import { createPasswordToken, getDb, hashToken } from './db';
 import { getClientIp, isAllowListEnforced, isIpAllowed } from './ipAllow';
 import { isSmtpConfigured, sendResetPasswordEmail } from './mail';
+import { isPlaceholderEmail, normalizePhone, publicEmail } from './phone';
 import type { AssignedShift, ReportRecipient, UserProfile, UserRole } from '../src/types';
 
 export const SESSION_COOKIE_NAME = 'gc_session';
@@ -116,14 +117,14 @@ export function hydrateAuthPayload(userId: string): AuthContextPayload | null {
   return {
     user: {
       uid: row.id,
-      email: row.email,
+      email: publicEmail(row.email),
       displayName: row.display_name || row.email,
     },
     role: row.role,
     profile: {
       uid: row.id,
       displayName: row.display_name || row.email,
-      email: row.email,
+      email: publicEmail(row.email),
       assignedShift: row.assigned_shift,
       phone: row.phone || '',
       createdAt: row.created_at,
@@ -228,27 +229,38 @@ export function createAuthRouter() {
   });
 
   router.post('/login', authLimiter, (req, res) => {
-    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    // "email" may hold an email address or a phone number (guards log in with their phone).
+    const rawId = req.body?.identifier ?? req.body?.email;
+    const identifier = typeof rawId === 'string' ? rawId.trim().toLowerCase() : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
 
-    if (!email || !password) {
-      res.status(400).json({ error: 'Vui lòng nhập email và mật khẩu.' });
+    if (!identifier || !password) {
+      res.status(400).json({ error: 'Vui lòng nhập email / số điện thoại và mật khẩu.' });
       return;
     }
 
     const db = getDb();
-    const row = db
-      .prepare('SELECT * FROM users WHERE lower(email) = ?')
-      .get(email) as DbUserRow | undefined;
+    let row: DbUserRow | undefined;
+    if (identifier.includes('@')) {
+      if (!isPlaceholderEmail(identifier)) {
+        row = db.prepare('SELECT * FROM users WHERE lower(email) = ?').get(identifier) as DbUserRow | undefined;
+      }
+    } else {
+      const phone = normalizePhone(identifier);
+      if (phone) {
+        row = db.prepare('SELECT * FROM users WHERE phone = ?').get(phone) as DbUserRow | undefined;
+      }
+    }
 
+    const badCredentials = 'Email / số điện thoại hoặc mật khẩu không đúng.';
     if (!row || !row.active || !row.password_hash) {
-      res.status(401).json({ error: 'Email hoặc mật khẩu không đúng.' });
+      res.status(401).json({ error: badCredentials });
       return;
     }
 
     const ok = bcrypt.compareSync(password, row.password_hash);
     if (!ok) {
-      res.status(401).json({ error: 'Email hoặc mật khẩu không đúng.' });
+      res.status(401).json({ error: badCredentials });
       return;
     }
 
@@ -284,7 +296,7 @@ export function createAuthRouter() {
 
   router.post('/forgot', authLimiter, (req, res) => {
     const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
-    if (email) {
+    if (email && !isPlaceholderEmail(email)) {
       const db = getDb();
       const user = db
         .prepare('SELECT id, email, display_name FROM users WHERE lower(email) = ? AND active = 1')

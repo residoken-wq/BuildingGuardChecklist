@@ -79,6 +79,8 @@ export interface GuardRosterEntry {
   assignedShift: AssignedShift;
   active: boolean;
   role?: UserRole;
+  /** Login phone number (0xxxxxxxxx); '' if none. Phone-only accounts have email ''. */
+  phone?: string;
   /** Comma-separated IPs / CIDR ranges allowed to use this account; '' = any IP. */
   allowedIps?: string;
   lastLoginAt?: string;

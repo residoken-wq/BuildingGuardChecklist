@@ -118,7 +118,7 @@ export function AuthGate() {
                 <p className="text-sm text-slate-600 leading-relaxed">
                   {mode === 'login'
                     ? 'Sử dụng email và mật khẩu được cấp bởi Quản trị viên.'
-                    : 'Nhập email tài khoản để nhận liên kết đặt lại mật khẩu.'}
+                    : 'Nhập email tài khoản để nhận liên kết đặt lại mật khẩu. Tài khoản đăng nhập bằng số điện thoại: liên hệ quản trị viên để được đặt lại mật khẩu.'}
                 </p>
               </div>
 
@@ -132,17 +132,18 @@ export function AuthGate() {
 
                   <div className="space-y-1.5">
                     <label htmlFor="login-email" className="block text-xs font-medium text-slate-700">
-                      Email
+                      Email hoặc số điện thoại
                     </label>
                     <input
                       id="login-email"
-                      type="email"
-                      inputMode="email"
-                      autoComplete="email"
+                      type="text"
+                      autoComplete="username"
+                      autoCapitalize="none"
+                      spellCheck={false}
                       required
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
-                      placeholder="baove@example.com"
+                      placeholder="0912345678 hoặc ten@example.com"
                       className="w-full min-h-[44px] px-3 py-2.5 text-base border border-slate-200 rounded-lg bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900"
                     />
                   </div>

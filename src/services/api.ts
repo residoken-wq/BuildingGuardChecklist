@@ -222,6 +222,10 @@ export async function upsertGuardRoster(params: {
   active: boolean;
   role?: UserRole;
   allowedIps?: string;
+  /** Login phone; an account needs an email or a phone. */
+  phone?: string;
+  /** Starting password set by the admin (required for phone-only accounts); skips the invite email. */
+  password?: string;
 }): Promise<GuardRosterEntry & { inviteLink?: string | null }> {
   return apiJson<GuardRosterEntry & { inviteLink?: string | null }>('/api/users', {
     method: 'POST',
@@ -237,6 +241,9 @@ export async function updateUserAccount(
     assignedShift: AssignedShift;
     active: boolean;
     allowedIps: string;
+    phone: string;
+    /** New password set by the admin; omit to keep the current one. */
+    password: string;
   }>,
 ): Promise<GuardRosterEntry> {
   return apiJson<GuardRosterEntry>(`/api/users/${encodeURIComponent(userId)}`, {
