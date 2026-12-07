@@ -579,7 +579,8 @@ describe('BuildingGuardChecklist API & RBAC', () => {
       .send({ date: '2026-12-21', shiftType: 'evening', items: okItems });
     expect(submit2.body.emailPending).toBe(true);
     expect(await sendOverdueSubmitEmails('http://localhost')).toBe(0); // not due yet
-    expect(await sendOverdueSubmitEmails('http://localhost', new Date(Date.now() + 4 * 60 * 1000))).toBe(1);
+    // (reports submitted by earlier tests are also still waiting, so at least this one)
+    expect(await sendOverdueSubmitEmails('http://localhost', new Date(Date.now() + 4 * 60 * 1000))).toBeGreaterThanOrEqual(1);
     const status = getDb().prepare('SELECT submit_email_status FROM shift_reports WHERE report_id = ?').get(reportId2) as {
       submit_email_status: string;
     };
